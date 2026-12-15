@@ -1010,6 +1010,7 @@ function press(p, lane, perf) {
   if ([50, 100, 200, 300, 500].includes(st.combo)) notice(p, `${st.combo} note streak!`);
   else if ([10, 20, 30].includes(st.combo)) notice(p, `×${1 + st.combo / 10} multiplier!`);
   p.flash[lane] = 1;
+  if (TOUCH && navigator.vibrate) navigator.vibrate(12);
   fx(p, {kind: 'ring', lane});
   fx(p, {kind: 'word', lane, grade: g.hit});
   spark(p, lane, g.hit === 'perfect');
@@ -1135,6 +1136,15 @@ function spark(p, lane, big) {
   }
   if (p.sparks.length > 260) p.sparks.splice(0, p.sparks.length - 260);
 }
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+$('t-boost').addEventListener('pointerdown', e => { e.preventDefault(); if (G) activateSurge(G.players[0]); });
+$('t-pause').addEventListener('click', () => { if (G) pause(!G.paused); });
+$('t-full').addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else { await $('game').requestFullscreen(); await screen.orientation?.lock?.('landscape').catch(() => {}); }
+  } catch {}
+});
 const fx = (p, o) => { (p.fx ||= []).push({...o, t0: performance.now()}); if (p.fx.length > 40) p.fx.shift(); };
 
 function frame() {
@@ -1196,11 +1206,23 @@ function draw(t) {
   G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
 }
 
-// The concert around the highway: sweeping lights and a crowd that jumps with the music and your streak
+// The view from the stage: you look out over the monitors at the crowd while the lights sweep over them
+const STAGE_IMG = new Image();
+STAGE_IMG.src = 'assets/stage-view.webp';
 function stage(t, e, boost) {
   const bg = g2.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, boost ? '#062421' : '#1b1022'); bg.addColorStop(.6, '#0b080d'); bg.addColorStop(1, '#050405');
   g2.fillStyle = bg; g2.fillRect(0, 0, W, H);
+  if (STAGE_IMG.complete && STAGE_IMG.naturalWidth) {
+    const zoom = 1.04 + (REDUCED ? 0 : e * .025), iw = STAGE_IMG.naturalWidth, ih = STAGE_IMG.naturalHeight;
+    const k = Math.max(W / iw, H / ih) * zoom, dw = iw * k, dh = ih * k;
+    g2.globalAlpha = .55 + .3 * e;
+    g2.drawImage(STAGE_IMG, (W - dw) / 2, (H - dh) * .35, dw, dh);
+    g2.globalAlpha = 1;
+    const shade = g2.createLinearGradient(0, 0, 0, H);
+    shade.addColorStop(0, boost ? 'rgba(6,36,33,.35)' : 'rgba(10,6,12,.25)'); shade.addColorStop(1, 'rgba(5,4,5,.7)');
+    g2.fillStyle = shade; g2.fillRect(0, 0, W, H);
+  }
   const hues = boost ? ['#56d6c9', '#8fe8ff', '#56d6c9', '#8fe8ff'] : ['#ffd166', '#ff7a8a', '#56d6c9', '#8fa8ff'];
   g2.globalCompositeOperation = 'lighter';
   for (let i = 0; i < 4; i++) {
@@ -1219,6 +1241,16 @@ function stage(t, e, boost) {
   g2.fillStyle = haze; g2.fillRect(0, 0, W, H);
   g2.globalCompositeOperation = 'source-over';
   const hype = Math.min(1, Math.max(...G.players.map(p => p.stats.combo)) / 40) + (boost ? .4 : 0);
+  if (STAGE_IMG.complete && STAGE_IMG.naturalWidth) {        // phone lights twinkle across the crowd, more with your streak
+    g2.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 70; i++) {
+      const x = ((i * 137.5) % 100) / 100 * W, y = H * (.5 + ((i * 61.7) % 18) / 100);
+      const a = .15 + .5 * Math.max(0, Math.sin(t * (2 + i % 5) + i)) * (.3 + hype);
+      g2.fillStyle = `rgba(255,248,225,${a})`; g2.beginPath(); g2.arc(x, y, 1.6 + (i % 3) * .6, 0, Math.PI * 2); g2.fill();
+    }
+    g2.globalCompositeOperation = 'source-over';
+    return;
+  }
   for (const [row, col, size, base] of [[1, '#140d15', .8, H - 30], [0, '#070507', 1, H - 4]]) {
     g2.fillStyle = col;
     for (let i = 0, x = row * 17; x < W + 30; i++, x += 34 * size) {
@@ -1272,7 +1304,7 @@ function highway(p, t, vx, vw, e) {
   const quad = (e0, e1, za, zb) => { g2.beginPath(); g2.moveTo(E(e0, za), Y(za)); g2.lineTo(E(e1, za), Y(za)); g2.lineTo(E(e1, zb), Y(zb)); g2.lineTo(E(e0, zb), Y(zb)); g2.closePath(); };
   quad(0, L, z0, 1);
   const hw = g2.createLinearGradient(0, Y(1), 0, Y(z0));
-  hw.addColorStop(0, G.video ? 'rgba(12,10,14,.75)' : '#0c0a0e'); hw.addColorStop(1, p.surgeOn ? '#0f3a36' : '#221a26');
+  hw.addColorStop(0, 'rgba(12,10,14,.82)'); hw.addColorStop(1, p.surgeOn ? 'rgba(15,58,54,.9)' : 'rgba(34,26,38,.9)');
   g2.fillStyle = hw; g2.fill();
   for (let l = 0; l < L; l++) {
     quad(l + .04, l + .96, z0, .14);
@@ -1418,7 +1450,7 @@ function highway(p, t, vx, vw, e) {
 
 // Score, multiplier, streak and stars to the left of the highway; Boost and crowd meters to the right
 function playerHud(p, t, vx, vw, baseMult) {
-  const {cx, wb} = p.geo, left = Math.max(vx + 80, cx - wb / 2 - 22), right = Math.min(vx + vw - 96, cx + wb / 2 + 26), base = H * .78, st = p.stats;
+  const {cx, wb} = p.geo, left = Math.max(vx + 80, cx - wb / 2 - 22), right = Math.min(vx + vw - (TOUCH ? 170 : 96), cx + wb / 2 + 26)   /* on touch screens, clear of the Boost button */, base = H * .78, st = p.stats;
   const m = mult(p), ring = m >= (p.surgeOn ? 8 : 4) ? 1 : (st.combo % 10) / 10, mc = p.surgeOn ? '#56d6c9' : MULT_COL[baseMult - 1];
   p.shown = (p.shown || 0) + (st.score - (p.shown || 0)) * .25;   // the score rolls up
   if (G.players.length > 1) {
