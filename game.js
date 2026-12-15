@@ -32,16 +32,33 @@ const DRUM_LANE = {kick: 0, snare: 1, hhc: 2, hho: 2, tom1: 3, tom2: 3, tom3: 3,
 const GM_DRUMS = {35: 'kick', 36: 'kick', 37: 'snare', 38: 'snare', 39: 'snare', 40: 'snare', 42: 'hhc', 44: 'hhc', 46: 'hho',
   41: 'tom3', 43: 'tom3', 45: 'tom2', 47: 'tom2', 48: 'tom1', 50: 'tom1', 49: 'crash', 52: 'crash', 55: 'crash', 57: 'crash',
   51: 'ride', 53: 'ride', 59: 'ride'};
-const LAYOUTS = {
-  solo: [{lanes: [['KeyD', 'Digit1'], ['KeyF', 'Digit2'], ['KeyJ', 'Digit3'], ['KeyK', 'Digit4'], ['KeyL', 'Digit5']], surge: ['Space'], letters: 'DFJKL', surgeKey: 'Space'}],
-  duo: [{lanes: [['KeyA'], ['KeyS'], ['KeyD'], ['KeyF'], ['KeyG']], surge: ['KeyQ'], letters: 'ASDFG', surgeKey: 'Q'},
-        {lanes: [['KeyH'], ['KeyJ'], ['KeyK'], ['KeyL'], ['Semicolon']], surge: ['Enter', 'NumpadEnter'], letters: 'HJKL;', surgeKey: 'Enter'}]
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+// ---------- Controls: every key and controller button can be changed (saved in this browser) ----------
+const DEFAULT_BINDS = {
+  solo: {lanes: ['KeyD', 'KeyF', 'KeyJ', 'KeyK', 'KeyL'], boost: 'Space'},
+  p1: {lanes: ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG'], boost: 'KeyQ'},
+  p2: {lanes: ['KeyH', 'KeyJ', 'KeyK', 'KeyL', 'Semicolon'], boost: 'Enter'},
+  pause: 'KeyP',
+  pad: {lanes: [0, 1, 3, 2, 4], boost: 5, pause: 9}           // Xbox: A B Y X LB, boost RB, pause Menu
 };
+const BINDS = (() => {
+  const saved = load('rock-binds', {}), d = JSON.parse(JSON.stringify(DEFAULT_BINDS));
+  for (const k of ['solo', 'p1', 'p2', 'pad']) if (saved[k]) Object.assign(d[k], saved[k]);
+  if (saved.pause) d.pause = saved.pause;
+  return d;
+})();
+const KEY_NAMES = {Space: 'Space', Enter: 'Enter', Semicolon: ';', Comma: ',', Period: '.', Slash: '/', Quote: "'", Backquote: '`', BracketLeft: '[', BracketRight: ']',
+  Backslash: '\\', Minus: '-', Equal: '=', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', ShiftLeft: 'L Shift', ShiftRight: 'R Shift',
+  ControlLeft: 'L Ctrl', ControlRight: 'R Ctrl', AltLeft: 'L Alt', AltRight: 'R Alt', Tab: 'Tab', CapsLock: 'Caps', Backspace: '⌫'};
+const keyName = c => KEY_NAMES[c] || c.replace(/^Key|^Digit/, '').replace(/^Numpad/, 'Num ');
+const PAD_NAMES = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'L-stick', 'R-stick', 'D-pad ↑', 'D-pad ↓', 'D-pad ←', 'D-pad →', 'Xbox'];
+const padName = b => PAD_NAMES[b] || 'Button ' + b;
+const layout = set => ({lanes: set.lanes.map(c => [c]), surge: [set.boost], letters: set.lanes.map(keyName), surgeKey: keyName(set.boost)});
+const layoutsFor = m => (m === 'duo' ? [layout(BINDS.p1), layout(BINDS.p2)] : [layout(BINDS.solo)]);
 const FEELS = {drive: 'driving rock', straight: 'straight rock', half: 'heavy half-time', shuffle: 'blues shuffle', gallop: 'galloping metal', imported: 'imported from MIDI', clonehero: 'Clone Hero chart, with the song’s own audio'};
 const fmt = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 const starText = n => '★'.repeat(n) + '☆'.repeat(5 - n);
-const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 
 // ---------- Songs: the built-in ones, plus MIDI files you import ----------
 const LIST = SONGS.map(s => ({...s}));
@@ -478,7 +495,7 @@ function playCH() {
   stopRun();
   const s = LIST[songIdx], ch = s.ch;
   S.resume();
-  const layouts = mode === 'duo' ? LAYOUTS.duo : LAYOUTS.solo, T0 = ac.currentTime + 1.5, owned = new Set(), sources = [];
+  const layouts = layoutsFor(mode), T0 = ac.currentTime + 1.5, owned = new Set(), sources = [];
   const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.connect(dest); src.start(T0); sources.push(src); };
   const back = ac.createGain();
   back.connect(S.out);
@@ -675,10 +692,31 @@ function cover(s, big) {
   }
   return el;
 }
+// Search and sort only change what the list shows; LIST keeps its order (song numbers stay valid)
+let query = '', sortBy = load('rock-sort', 'default');
+function visibleOrder() {
+  const q = query.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const text = s => (s.band + ' ' + s.title).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const order = LIST.map((s, i) => i).filter(i => !q || text(LIST[i]).includes(q));
+  const cmp = (a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'});
+  if (sortBy === 'band') order.sort((a, b) => cmp(LIST[a].band, LIST[b].band) || cmp(LIST[a].title, LIST[b].title));
+  if (sortBy === 'title') order.sort((a, b) => cmp(LIST[a].title, LIST[b].title) || cmp(LIST[a].band, LIST[b].band));
+  return order;
+}
 function renderSongs() {
   const list = $('g-songs');
   list.innerHTML = '';
-  LIST.forEach((s, i) => {
+  const order = visibleOrder();
+  $('s-count').textContent = `${order.length} of ${LIST.length} songs`;
+  if (!order.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = 'No band or song matches that search.'; list.append(li); }
+  let letter = '';
+  order.forEach(i => {
+    const s = LIST[i];
+    if (sortBy !== 'default') {                                // A, B, C… headers while sorted
+      const k = ((sortBy === 'band' ? s.band : s.title).trim()[0] || '#').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const L = /[A-Z]/.test(k) ? k : '#';
+      if (L !== letter) { letter = L; const h = document.createElement('li'); h.className = 'letter'; h.textContent = L; list.append(h); }
+    }
     const li = document.createElement('li'), b = document.createElement('button');
     b.className = 'song'; b.dataset.i = i; b.setAttribute('aria-current', i === songIdx);
     const t = document.createElement('b'), sp = document.createElement('span'), em = document.createElement('em');
@@ -691,6 +729,19 @@ function renderSongs() {
     txt.append(t, sp);
     b.append(cover(s), txt, em); li.append(b); list.append(li);
   });
+}
+let searchTimer = null;
+$('s-q').addEventListener('input', e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { query = e.target.value; renderSongs(); }, 90); });
+$('s-sort').value = sortBy;
+$('s-sort').addEventListener('change', e => { sortBy = e.target.value; save('rock-sort', sortBy); renderSongs(); $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'}); });
+// move to the next or previous song among those shown
+function stepSong(dir) {
+  const order = visibleOrder();
+  if (!order.length) return;
+  const at = order.indexOf(songIdx);
+  songIdx = order[at < 0 ? 0 : (at + dir + order.length) % order.length];
+  detail(); loadWatch();
+  $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'});
 }
 function detail() {
   const vm = mode === 'video';
@@ -724,9 +775,10 @@ function detail() {
   $('p2-inst').parentElement.hidden = !!s.ch;
   $('p2-diff').value = cfg[1].diff;
   $('g-online').hidden = mode !== 'online';
+  const names = set => set.lanes.map(keyName).join(' ');
   $('d-keys').textContent = mode === 'duo'
-    ? 'Player 1: A S D F G, boost Q · Player 2: H J K L ;, boost Enter · P pauses'
-    : 'Keys: D F J K L (or tap the lanes) · Space: boost · P: pause';
+    ? `Player 1: ${names(BINDS.p1)}, boost ${keyName(BINDS.p1.boost)} · Player 2: ${names(BINDS.p2)}, boost ${keyName(BINDS.p2.boost)} · ${keyName(BINDS.pause)} pauses · change them in Controls`
+    : `Keys: ${names(BINDS.solo)} (or tap the lanes) · ${keyName(BINDS.solo.boost)}: boost · ${keyName(BINDS.pause)}: pause · change them in Controls`;
   $('d-play').textContent = mode === 'online' && room ? 'Start for everyone in the room' : 'Play';
   $('g-songs').querySelectorAll('.song').forEach(b => b.setAttribute('aria-current', +b.dataset.i === songIdx));
   save('rock-last', {song: s.id, part: cfg[0].part, diff: cfg[0].diff, inst2: cfg[1].inst, part2: cfg[1].part, diff2: cfg[1].diff});
@@ -881,7 +933,7 @@ function play(delay = .4, runId = null) {
   stopRun();
   const a = arr(songIdx), spb = 60 / a.bpm;
   S.resume();
-  const layouts = mode === 'duo' ? LAYOUTS.duo : LAYOUTS.solo;
+  const layouts = layoutsFor(mode);
   const ps = players().map((c, k) => makePlayer(k, c, a, layouts[k]));
   const back = ac.createGain();
   back.connect(S.out);
@@ -1037,6 +1089,111 @@ function activateSurge(p) {
   if (!REDUCED) p.shake = .6;
 }
 
+// ---------- The Controls panel: click an action, then press the key or controller button for it ----------
+const CTL_ROWS = [
+  ['One player (keyboard)', [...[0, 1, 2, 3, 4].map(i => ['solo', 'lanes', i, `Lane ${i + 1}`]), ['solo', 'boost', null, 'Boost']]],
+  ['Two players: player 1', [...[0, 1, 2, 3, 4].map(i => ['p1', 'lanes', i, `Lane ${i + 1}`]), ['p1', 'boost', null, 'Boost']]],
+  ['Two players: player 2', [...[0, 1, 2, 3, 4].map(i => ['p2', 'lanes', i, `Lane ${i + 1}`]), ['p2', 'boost', null, 'Boost']]],
+  ['Both modes', [['root', 'pause', null, 'Pause']]],
+  ['Xbox controller', [...[0, 1, 2, 3, 4].map(i => ['pad', 'lanes', i, `Lane ${i + 1}`]), ['pad', 'boost', null, 'Boost'], ['pad', 'pause', null, 'Pause']]]
+];
+let capture = null;                                          // the binding waiting for a key or button
+const getBind = (set, field, i) => { const o = set === 'root' ? BINDS : BINDS[set]; return i === null ? o[field] : o[field][i]; };
+const putBind = (set, field, i, v) => { const o = set === 'root' ? BINDS : BINDS[set]; if (i === null) o[field] = v; else o[field][i] = v; };
+// the bindings that share a keyboard (or the controller): a new key swaps with whatever used it there
+const peers = set => (set === 'pad' ? [['pad', 'lanes', 0], ['pad', 'lanes', 1], ['pad', 'lanes', 2], ['pad', 'lanes', 3], ['pad', 'lanes', 4], ['pad', 'boost', null], ['pad', 'pause', null]]
+  : set === 'solo' ? [...[0, 1, 2, 3, 4].map(i => ['solo', 'lanes', i]), ['solo', 'boost', null], ['root', 'pause', null]]
+  : [...['p1', 'p2'].flatMap(p => [...[0, 1, 2, 3, 4].map(i => [p, 'lanes', i]), [p, 'boost', null]]), ['root', 'pause', null]]);
+function assign(value) {
+  const {set, field, i} = capture, old = getBind(set, field, i);
+  for (const group of set === 'root' ? [peers('solo'), peers('p1')] : [peers(set)]) {
+    for (const [s2, f2, i2] of group) if ((s2 !== set || f2 !== field || i2 !== i) && getBind(s2, f2, i2) === value) putBind(s2, f2, i2, old);
+  }
+  putBind(set, field, i, value);
+  save('rock-binds', BINDS);
+  capture = null;
+  renderControls(); detail();
+}
+function renderControls() {
+  const box = $('ctl-list');
+  box.innerHTML = '';
+  for (const [title, rows] of CTL_ROWS) {
+    const h = document.createElement('h4'); h.textContent = title; box.append(h);
+    const grid = document.createElement('div'); grid.className = 'ctl-grid';
+    for (const [set, field, i, label] of rows) {
+      const lab = document.createElement('span'); lab.textContent = label;
+      if (field === 'lanes') { lab.className = 'lane'; lab.style.setProperty('--c', COLORS[i]); }
+      const b = document.createElement('button');
+      const waiting = capture && capture.set === set && capture.field === field && capture.i === i;
+      b.textContent = waiting ? (set === 'pad' ? 'Press a button…' : 'Press a key…') : set === 'pad' ? padName(getBind(set, field, i)) : keyName(getBind(set, field, i));
+      b.className = waiting ? 'waiting' : '';
+      b.addEventListener('click', () => { capture = {set, field, i}; renderControls(); });
+      grid.append(lab, b);
+    }
+    box.append(grid);
+  }
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  $('ctl-pad').textContent = pads.length ? `Connected: ${pads.map(p => p.id.replace(/\s*\(.*$/, '').slice(0, 40)).join(' · ')}` : 'No controller found yet: connect it and press any button.';
+}
+$('d-controls').addEventListener('click', () => { capture = null; renderControls(); $('ctl').hidden = false; });
+$('ctl-close').addEventListener('click', () => { capture = null; $('ctl').hidden = true; });
+$('ctl-reset').addEventListener('click', () => {
+  const d = JSON.parse(JSON.stringify(DEFAULT_BINDS));
+  for (const k of ['solo', 'p1', 'p2', 'pad']) BINDS[k] = d[k];
+  BINDS.pause = d.pause; save('rock-binds', BINDS); capture = null; renderControls(); detail();
+});
+// while a keyboard binding waits, the next key press is the new key (Esc cancels)
+addEventListener('keydown', e => {
+  if ($('ctl').hidden) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.code === 'Escape') { if (capture) { capture = null; renderControls(); } else $('ctl').hidden = true; return; }
+  if (capture && capture.set !== 'pad') assign(e.code);
+}, true);
+
+// ---------- Xbox controller (any standard gamepad, guitar controllers too) ----------
+// Polled every few milliseconds while one is connected; a press counts at the moment it is seen.
+const padPrev = {};
+let padTimer = null;
+function padButton(n, bi, on, now) {
+  if (!$('ctl').hidden) { if (on && capture && capture.set === 'pad') assign(bi); return; }
+  if ($('game').hidden) return;
+  if (!$('g-menu').hidden) {                                   // song select with the controller
+    if (!on) return;
+    if (bi === 12) stepSong(-1);
+    else if (bi === 13) stepSong(1);
+    else if (bi === 14 || bi === 15) { cfg[0].diff = Math.max(0, Math.min(3, cfg[0].diff + (bi === 15 ? 1 : -1))); detail(); renderSongs(); }
+    else if ((bi === 0 || bi === 9) && !$('d-play').disabled) startPressed();
+    else if (bi === 1) close();
+    return;
+  }
+  if (!$('g-result').hidden) { if (on && (bi === 0 || bi === 9)) startPressed(); else if (on && bi === 1) menu(); return; }
+  if (!G) return;
+  const pb = BINDS.pad;
+  if (bi === pb.pause) { if (on) pause(!G.paused); return; }
+  if (G.paused) { if (on && bi === 0) pause(false); return; }
+  const p = G.players[Math.min(n, G.players.length - 1)];   // first controller plays player 1, the second player 2
+  if (bi === pb.boost) { if (on) activateSurge(p); return; }
+  const l = pb.lanes.indexOf(bi);
+  if (l < 0 || l >= p.D.lanes) return;
+  if (on) press(p, l, now); else lift(p, l, now);
+}
+function pollPads() {
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  if (!pads.length) { clearInterval(padTimer); padTimer = null; return; }
+  const now = performance.now();
+  pads.forEach((gp, n) => {
+    const prev = padPrev[gp.index] || [], cur = gp.buttons.map(b => b.pressed || b.value > .5);
+    cur.forEach((on, bi) => { if (on !== !!prev[bi]) padButton(n, bi, on, now); });
+    padPrev[gp.index] = cur;
+  });
+}
+addEventListener('gamepadconnected', () => {
+  if (!padTimer) padTimer = setInterval(pollPads, 4);
+  $('pad-status').textContent = 'Controller connected: A B Y X LB play, RB boost, Menu pauses (change in Controls).';
+  if (!$('ctl').hidden) renderControls();
+});
+addEventListener('gamepaddisconnected', () => { $('pad-status').textContent = ''; if (!$('ctl').hidden) renderControls(); });
+
 const stampOf = e => (e.timeStamp > 1e12 ? performance.now() : e.timeStamp);
 function findKey(code) {
   if (!G) return null;
@@ -1056,9 +1213,7 @@ addEventListener('keydown', e => {
       if (videos.length) { vIdx = (vIdx + (e.code === 'ArrowDown' ? 1 : videos.length - 1)) % videos.length; detail(); loadWatch(); }
     } else if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
       e.preventDefault();
-      songIdx = (songIdx + (e.code === 'ArrowDown' ? 1 : LIST.length - 1)) % LIST.length;
-      detail(); loadWatch();
-      $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'});
+      stepSong(e.code === 'ArrowDown' ? 1 : -1);
     } else if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') {
       e.preventDefault(); cfg[0].diff = Math.max(0, Math.min(3, cfg[0].diff + (e.code === 'ArrowRight' ? 1 : -1))); detail(); renderSongs();
     } else if (e.code === 'Enter' && !$('d-play').disabled) { e.preventDefault(); startPressed(); }
@@ -1071,7 +1226,7 @@ addEventListener('keydown', e => {
     return;
   }
   if (!G) return;
-  if (e.code === 'KeyP' || e.code === 'Escape') { e.preventDefault(); pause(!G.paused); return; }
+  if (e.code === BINDS.pause || e.code === 'Escape') { e.preventDefault(); pause(!G.paused); return; }
   const hit = findKey(e.code);
   if (!hit) return;
   e.preventDefault();
@@ -1740,7 +1895,7 @@ async function playVideo(record) {
   for (const g of gems) if (g.surge !== null) (phrases[g.surge] ||= {total: 0, hit: 0, broken: false}).total++;
   const p = {
     k: 0, c: {...cfg[0]}, inst: {title: 'Video'}, part: 'video', D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases,
-    layout: LAYOUTS.solo[0], bus: null, stem: [], base: gems.reduce((a, g) => a + 50 + g.tailBeats * 25, 0),
+    layout: layoutsFor('solo')[0], bus: null, stem: [], base: gems.reduce((a, g) => a + 50 + g.tailBeats * 25, 0),
     holding: Array(5).fill(null), pressed: Array(5).fill(false), flash: Array(5).fill(0), sparks: [],
     stats: {score: 0, combo: 0, max: 0, perfect: 0, great: 0, good: 0, miss: 0, over: 0, surges: 0},
     crowd: .6, surge: 0, surgeOn: false, muted: false, failed: false, note: null, geo: null

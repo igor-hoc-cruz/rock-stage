@@ -194,6 +194,25 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 .filebtn:focus-within{outline:2px solid var(--gold);outline-offset:2px}
 #i-msg{min-height:1em;margin:0 0 8px}
 #gh-panel{margin-bottom:10px}
+#ctl{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
+#ctl[hidden]{display:none!important}
+.ctl-card{width:min(760px,100%);max-height:100%;overflow:auto;padding:18px;border:1px solid var(--line);border-radius:16px;background:#141113f5}
+.ctl-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+.ctl-head h3{margin:0;font:600 30px "Cormorant Garamond",Georgia,serif}
+#ctl-list h4{margin:16px 0 6px;color:var(--gold);font-size:14px}
+.ctl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.ctl-grid span{display:flex;align-items:center;font-size:14px;color:var(--muted)}
+.ctl-grid span.lane::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--c);margin-right:8px}
+.ctl-grid button{font-weight:800;letter-spacing:.02em}
+.ctl-grid button.waiting{background:var(--gold);color:#1b1416;border-color:var(--gold);animation:glowpulse 1s ease-in-out infinite alternate}
+@keyframes glowpulse{to{filter:brightness(1.25)}}
+#s-bar{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0 10px;background:linear-gradient(#0b090bf0 75%,#0b090b00)}
+#s-q{flex:1 1 220px;font:16px Figtree,sans-serif;color:var(--ink);background:#1d181b;border:1px solid #4a4044;border-radius:999px;min-height:44px;padding:0 18px}
+#s-q:focus{border-color:var(--gold);outline:none}
+#s-sort{border-radius:999px}
+#s-count{color:var(--muted);font-size:13px}
+#g-songs .letter{position:sticky;top:62px;z-index:1;margin:8px 0 2px;padding:2px 10px;width:max-content;border-radius:6px;background:var(--gold);color:#1b1416;font:800 14px Figtree,sans-serif}
+#g-songs .none{color:var(--muted);padding:16px}
 #gh-panel b{font-size:16px}
 #gh-panel[data-on="1"] #gh-key{display:none}
 .g-howto{margin:0 0 10px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:#100d0f;color:var(--muted);font-size:14px}
@@ -359,6 +378,11 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <div class="row"><button id="i-add" class="games">Add song</button><button id="i-cancel">Cancel</button></div>
         </div>
         </div>
+        <div id="s-bar">
+          <input id="s-q" type="search" placeholder="Search band or song" aria-label="Search band or song" autocomplete="off">
+          <select id="s-sort" aria-label="Sort songs"><option value="default">As listed</option><option value="band">Band A–Z</option><option value="title">Song A–Z</option></select>
+          <span id="s-count"></span>
+        </div>
         <ol id="g-songs" aria-label="Songs"></ol>
         <ol id="v-list" aria-label="Videos" hidden></ol>
       </div>
@@ -410,9 +434,20 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
         <button id="d-play" class="games">Play</button>
         <p id="d-load"></p>
         <p class="g-help" id="d-keys"></p>
+        <p class="g-help" id="pad-status"></p>
+        <button id="d-controls">Controls: keys and controller</button>
         <p class="g-help">Press two or three keys at once for chords and keep holding long notes. Hit every white note in a phrase to fill Boost, then press <kbd>Space</kbd> for double points. <kbd>P</kbd> pauses; arrows and <kbd>Enter</kbd> work in this list.</p>
         <button id="d-remove" hidden>Remove this imported song</button>
       </aside>
+    </div>
+  </div>
+
+  <div id="ctl" hidden role="dialog" aria-label="Controls">
+    <div class="ctl-card">
+      <div class="ctl-head"><h3>Controls</h3><div class="row"><button id="ctl-reset">Reset to default</button><button id="ctl-close" class="games">Done</button></div></div>
+      <p class="g-help">Click an action, then press the key (or controller button) you want for it. A key already in use swaps places. <kbd>Esc</kbd> cancels.</p>
+      <p class="g-help" id="ctl-pad"></p>
+      <div id="ctl-list"></div>
     </div>
   </div>
 
