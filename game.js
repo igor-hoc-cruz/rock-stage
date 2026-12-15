@@ -294,6 +294,17 @@ async function chFromFiles(files) {
   return {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
           imported: true, art, ch: {parts, audio, buffers: null, duration: end + 3}};
 }
+// A song listed from an index gets its chart the first time it is picked
+function chResolve(s) {
+  if (!s.ch.pending) return Promise.resolve();
+  if (s.ch.resolving) return s.ch.resolving;
+  const files = s.ch.pending;
+  s.ch.resolving = chFromFiles(files).then(full => {
+    s.ch = {...full.ch, duration: Math.max(full.ch.duration, s.ch.duration)};
+  }, () => { s.ch.error = true; s.ch.resolving = null; });
+  return s.ch.resolving;
+}
+
 // Decode the song's audio once, when it is first picked (a stem that won't decode is skipped)
 function chDecode(s) {
   if (s.ch.decoding) return s.ch.decoding;
@@ -355,20 +366,34 @@ async function loadLibrary(read, source) {
   const idx = JSON.parse(await read('index.json', 'text'));
   if (!idx || !Array.isArray(idx.songs)) throw new Error('no index.json');
   let added = 0;
-  const covers = [];
+  const covers = [], plain = v => String(v || '').replace(/<[^>]*>/g, '').trim();
+  const eager = [];
   for (const song of idx.songs) {
     const files = song.files.map(name => {
       const path = song.dir + '/' + name;
       return {name, url: source === 'local' ? 'charts/' + encodeURIComponent(song.dir) + '/' + encodeURIComponent(name) : null,
               text: () => read(path, 'text'), arrayBuffer: () => read(path, 'buf'), blob: () => read(path, 'blob')};
     });
-    try {
-      const s = await chFromFiles(files);
-      if (LIST.some(x => x.id === s.id)) continue;
-      s.local = true; s.source = source; LIST.unshift(s); added++;
-      const art = files.find(f => /^album\.(jpg|jpeg|png)$/i.test(f.name));
-      if (!s.art && art) covers.push([s, art]);
-    } catch {}
+    const artF = files.find(f => /^album\.(jpg|jpeg|png)$/i.test(f.name));
+    if (!song.name) { eager.push([files, artF]); continue; }     // an older index: read the chart now (below)
+    // listed straight from the index; the chart itself loads when the song is picked
+    const title = plain(song.name).slice(0, 80), artist = plain(song.artist).slice(0, 60);
+    const s = {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
+               imported: true, local: true, source, art: artF && artF.url ? artF.url : null,
+               ch: {parts: {}, audio: {}, buffers: null, duration: song.length ? song.length / 1000 + .5 : 240, pending: files}};
+    if (LIST.some(x => x.id === s.id)) continue;
+    LIST.unshift(s); added++;
+    if (!s.art && artF) covers.push([s, artF]);
+  }
+  for (let i = 0; i < eager.length; i += 8) {           // several at a time, never one by one
+    await Promise.all(eager.slice(i, i + 8).map(async ([files, artF]) => {
+      try {
+        const s = await chFromFiles(files);
+        if (LIST.some(x => x.id === s.id)) return;
+        s.local = true; s.source = source; LIST.unshift(s); added++;
+        if (!s.art && artF) covers.push([s, artF]);
+      } catch {}
+    }));
   }
   sortSongs();
   if (!$('game').hidden && !$('g-menu').hidden) { renderSongs(); detail(); }
@@ -593,6 +618,7 @@ window.RockStage = {chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), 
 
 const ratings = {};
 function rating(i, d, inst, part) {
+  if (LIST[i].ch && LIST[i].ch.pending) return 1;               // not known until the chart loads
   const key = LIST[i].id + d + inst.id + part;
   if (ratings[key]) return ratings[key];
   const nps = chart(i, d, inst, part).length / songLen(i);
@@ -678,7 +704,7 @@ function detail() {
   $('d-title').textContent = s.title;
   $('d-band').textContent = s.band;
   $('d-meta').textContent = s.ch
-    ? `${fmt(songLen(songIdx))} · ${FEELS.clonehero} · parts: ${Object.keys(s.ch.parts).map(k => PART_LABEL[k]).join(', ')}`
+    ? `${fmt(songLen(songIdx))} · ${FEELS.clonehero} · ${s.ch.pending ? (s.ch.error ? 'the chart couldn’t load' : 'loading the chart…') : 'parts: ' + Object.keys(s.ch.parts).map(k => PART_LABEL[k]).join(', ')}`
     : `${fmt(songLen(songIdx))} · ${s.bpm} bpm${s.imported ? '' : ' · key of ' + s.key} · ${FEELS[s.feel]}`;
   $('d-inst').parentElement.hidden = !!s.ch;
   $('ch-sync').hidden = !s.ch;
@@ -711,6 +737,13 @@ function loadWatch() {
   clearInterval(watch);
   if (mode === 'video') { $('d-play').disabled = !videos[vIdx]?.chart; $('d-load').textContent = ''; return; }
   const sel = LIST[songIdx];
+  if (sel.ch && sel.ch.pending && sel.ch.error) { $('d-play').disabled = true; $('d-load').textContent = 'This song’s chart couldn’t load. Check your connection and pick it again.'; sel.ch.error = false; return; }
+  if (sel.ch && sel.ch.pending && !sel.ch.error) {
+    $('d-play').disabled = true;
+    $('d-load').textContent = 'Loading the chart…';
+    chResolve(sel).then(() => { if (LIST[songIdx] === sel) { detail(); loadWatch(); } });
+    return;
+  }
   if (sel.ch) {
     $('d-play').disabled = !sel.ch.buffers;
     $('d-load').textContent = sel.ch.buffers ? '' : 'Loading the song’s audio…';
