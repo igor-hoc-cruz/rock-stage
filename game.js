@@ -1,0 +1,1808 @@
+/*
+  Rock stage: a falling-notes rock game on a 3D highway, for any instrument.
+
+  - Built-in original songs (songs.js), plus MIDI files you import yourself.
+  - Each song is played by a live backing band; you play the lead, the bass line
+    or the drums on the instrument you picked.
+  - 4 difficulties: Easy (3 lanes), Medium (4), Hard and Extreme (5).
+  - Held notes, chords, a multiplier up to x4, a Surge meter (x2), a crowd meter,
+    stars and best scores.
+  - Multiplayer: two players on one keyboard (split screen), or online versus
+    in a room with a code, with a live scoreboard (when opened as a shared
+    Claude artifact, through the `room` capability).
+
+  Timing: the band and every player's part are scheduled on the audio clock; a hit
+  is judged on the key event's own timestamp mapped to that clock (as heard), so
+  the game reacts with no frame delay. Missing a note mutes that player's part
+  until their next hit, like a real stem.
+*/
+{
+const $ = id => document.getElementById(id);
+const S = window.Studio, ac = S.ctx;
+const DIFFS = [
+  {id: 'easy', label: 'Easy', lanes: 3, travel: 2.0, sus: 1},
+  {id: 'medium', label: 'Medium', lanes: 4, travel: 1.7, sus: 1},
+  {id: 'hard', label: 'Hard', lanes: 5, travel: 1.4, sus: .75},
+  {id: 'extreme', label: 'Extreme', lanes: 5, travel: 1.1, sus: .75}
+];
+const COLORS = ['#56d6c9', '#ff7a8a', '#ffd166', '#8fa8ff', '#ff9f43'];
+const WIN = {perfect: .048, great: .09, good: .132};   // seconds either side of the line (20% wider than the first version, a bit friendlier)
+const COUNT = 4;                                      // count-in beats
+const DRUM_LANE = {kick: 0, snare: 1, hhc: 2, hho: 2, tom1: 3, tom2: 3, tom3: 3, crash: 4, ride: 4};
+const GM_DRUMS = {35: 'kick', 36: 'kick', 37: 'snare', 38: 'snare', 39: 'snare', 40: 'snare', 42: 'hhc', 44: 'hhc', 46: 'hho',
+  41: 'tom3', 43: 'tom3', 45: 'tom2', 47: 'tom2', 48: 'tom1', 50: 'tom1', 49: 'crash', 52: 'crash', 55: 'crash', 57: 'crash',
+  51: 'ride', 53: 'ride', 59: 'ride'};
+const LAYOUTS = {
+  solo: [{lanes: [['KeyD', 'Digit1'], ['KeyF', 'Digit2'], ['KeyJ', 'Digit3'], ['KeyK', 'Digit4'], ['KeyL', 'Digit5']], surge: ['Space'], letters: 'DFJKL', surgeKey: 'Space'}],
+  duo: [{lanes: [['KeyA'], ['KeyS'], ['KeyD'], ['KeyF'], ['KeyG']], surge: ['KeyQ'], letters: 'ASDFG', surgeKey: 'Q'},
+        {lanes: [['KeyH'], ['KeyJ'], ['KeyK'], ['KeyL'], ['Semicolon']], surge: ['Enter', 'NumpadEnter'], letters: 'HJKL;', surgeKey: 'Enter'}]
+};
+const FEELS = {drive: 'driving rock', straight: 'straight rock', half: 'heavy half-time', shuffle: 'blues shuffle', gallop: 'galloping metal', imported: 'imported from MIDI', clonehero: 'Clone Hero chart, with the song’s own audio'};
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+const starText = n => '★'.repeat(n) + '☆'.repeat(5 - n);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+
+// ---------- Songs: the built-in ones, plus MIDI files you import ----------
+const LIST = SONGS.map(s => ({...s}));
+const cache = {};
+const arr = i => LIST[i].arrangement || cache[LIST[i].id] || (cache[LIST[i].id] = Composer.compose(LIST[i]));
+const songLen = i => (LIST[i].ch ? LIST[i].ch.duration : (arr(i).beats * 60) / arr(i).bpm);
+
+// Standard MIDI file reader: notes per track, and a tick -> seconds map from the tempo changes
+function parseMidi(buf) {
+  const d = new DataView(buf);
+  let p = 0;
+  const str = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(d.getUint8(p++)); return s; };
+  const u32 = () => { const v = d.getUint32(p); p += 4; return v; };
+  const u16 = () => { const v = d.getUint16(p); p += 2; return v; };
+  const vlq = () => { let v = 0, b; do { b = d.getUint8(p++); v = v * 128 + (b & 127); } while (b & 128); return v; };
+  if (str(4) !== 'MThd') throw new Error('This is not a MIDI file.');
+  const hl = u32(); u16();
+  const ntr = u16(), div = u16();
+  p += hl - 6;
+  if (div & 0x8000) throw new Error('This MIDI file uses SMPTE timing, which is not supported.');
+  const tempos = [{tick: 0, us: 500000}], tracks = [];
+  for (let tr = 0; tr < ntr && p + 8 <= d.byteLength; tr++) {
+    const id = str(4), len = u32(), end = Math.min(d.byteLength, p + len);
+    if (id !== 'MTrk') { p = end; continue; }
+    let tick = 0, run = 0, name = '';
+    const notes = [], open = {};
+    while (p < end) {
+      tick += vlq();
+      let st = d.getUint8(p);
+      if (st & 0x80) p++; else st = run;                   // running status
+      if (st === 0xFF) {
+        const type = d.getUint8(p++), l = vlq();
+        if (type === 0x51 && l === 3) tempos.push({tick, us: (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2)});
+        if (type === 0x03 && !name) { const q = p; name = str(l).replace(/[^\x20-\x7e -ɏ]/g, '').trim(); p = q; }
+        p += l;
+        continue;
+      }
+      if (st === 0xF0 || st === 0xF7) { p += vlq(); continue; }
+      run = st;
+      const ty = st & 0xF0, ch = st & 15, a = d.getUint8(p++), b = ty === 0xC0 || ty === 0xD0 ? 0 : d.getUint8(p++);
+      if (ty === 0x90 && b) (open[ch * 128 + a] ||= []).push({tick, v: b});
+      else if (ty === 0x80 || (ty === 0x90 && !b)) {
+        const o = open[ch * 128 + a]?.shift();
+        if (o) notes.push({ch, m: a, t0: o.tick, t1: tick, v: o.v});
+      }
+    }
+    p = end;
+    if (notes.length) tracks.push({name: name || `Track ${tr + 1}`, notes});
+  }
+  tempos.sort((x, y) => x.tick - y.tick);
+  const sec = tick => {
+    let s = 0, last = 0, us = 500000;
+    for (const tp of tempos) { if (tp.tick > tick) break; s += (tp.tick - last) * us / div / 1e6; last = tp.tick; us = tp.us; }
+    return s + (tick - last) * us / div / 1e6;
+  };
+  const startUs = tempos.filter(t => t.tick === 0).pop().us;
+  return {tracks, sec, bpm: Math.round(6e7 / startUs)};
+}
+// Split tracks into playable parts: melodic notes and drum-channel notes kept apart
+function midiParts(mid) {
+  const g = [];
+  mid.tracks.forEach(tr => {
+    const me = tr.notes.filter(n => n.ch !== 9), dr = tr.notes.filter(n => n.ch === 9);
+    if (me.length) g.push({name: tr.name, drums: false, notes: me, mean: me.reduce((a, n) => a + n.m, 0) / me.length});
+    if (dr.length) g.push({name: tr.name + ' (drums)', drums: true, notes: dr, mean: 0});
+  });
+  return g;
+}
+const guessLead = parts => {
+  const mel = parts.map((g, i) => ({g, i})).filter(x => !x.g.drums && x.g.notes.length >= 20);
+  mel.sort((a, b) => (b.g.mean >= 55) - (a.g.mean >= 55) || b.g.notes.length - a.g.notes.length);
+  return mel.length ? mel[0].i : parts.findIndex(g => !g.drums);
+};
+const guessBass = (parts, lead) => {
+  let best = -1;
+  parts.forEach((g, i) => { if (!g.drums && i !== lead && g.mean < 52 && (best < 0 || g.mean < parts[best].mean)) best = i; });
+  return best;
+};
+// An imported song in the same shape the composer makes, in beats of the opening tempo
+function midiArrangement(mid, leadIdx, bassIdx) {
+  const parts = midiParts(mid), bpm = Math.max(40, Math.min(260, mid.bpm)), beat = tick => mid.sec(tick) * bpm / 60;
+  const lead = [], bass = [], drums = [], rhythm = [];
+  const leadNotes = (parts[leadIdx]?.notes || []).slice().sort((a, b) => a.t0 - b.t0);
+  for (const n of leadNotes) {                               // notes that start together become one chord
+    const t = beat(n.t0), d = Math.max(.1, beat(n.t1) - t), last = lead[lead.length - 1];
+    if (last && Math.abs(last.t - t) < .04) { if (last.n.length < 3) last.n.push(n.m); last.d = Math.max(last.d, d); }
+    else lead.push({t, d, n: [n.m]});
+  }
+  lead.forEach(e => e.n.sort((a, b) => a - b));
+  parts.forEach((g, i) => {
+    for (const n of g.notes) {
+      const t = beat(n.t0), d = Math.max(.1, beat(n.t1) - t), v = n.v / 127;
+      if (g.drums) { if (GM_DRUMS[n.m]) drums.push({t, p: GM_DRUMS[n.m], v}); }
+      else if (i === bassIdx) bass.push({t, d, m: n.m, v});
+      else if (i !== leadIdx) rhythm.push({t, d, n: [n.m], v: v * .7});
+    }
+  });
+  const byT = (a, b) => a.t - b.t;
+  [lead, bass, drums, rhythm].forEach(a => a.sort(byT));
+  const end = Math.max(4, ...[lead, bass, drums, rhythm].flatMap(a => a.map(e => e.t + (e.d || .5))));
+  const beats = Math.ceil(end / 4) * 4 + 4, sections = [];
+  for (let s = 0; s < beats; s += 32) sections.push({type: (s / 32) % 2 ? 'C' : 'V', start: s, bars: Math.min(8, (beats - s) / 4)});
+  return {bpm, beats, sections, lead, bass, rhythm, drums, rhythmInst: 'piano'};
+}
+const store = load('rock-midi', []);
+const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = s => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; };
+function addImported(rec) {
+  try {
+    const a = midiArrangement(parseMidi(unb64(rec.data)), rec.lead, rec.bass);
+    if (!a.lead.length && !a.drums.length) return false;
+    LIST.unshift({id: rec.id, title: rec.title, band: 'Imported MIDI', bpm: a.bpm, key: '—', feel: 'imported', imported: true, arrangement: a});
+    return true;
+  } catch { return false; }
+}
+store.slice().reverse().forEach(addImported);
+
+// ---------- Clone Hero songs: a folder with notes.chart or notes.mid plus the audio ----------
+// From Chorus Encore (human-made charts) or from AI charters. The chart's own four levels,
+// holds, chords and Star Power phrases (as Surge) are used, and the song's real audio plays;
+// a player's own stem (guitar.ogg, bass.ogg, drums.ogg) goes quiet when they miss.
+const CH_DIFF = {Easy: 0, Medium: 1, Hard: 2, Expert: 3};
+const CH_SECTION = {Single: 'guitar', DoubleBass: 'bass', Drums: 'drums', DoubleRhythm: 'rhythm', Keyboard: 'keys'};
+const MID_TRACK = {'PART GUITAR': 'guitar', 'PART BASS': 'bass', 'PART DRUMS': 'drums', 'PART RHYTHM': 'rhythm', 'PART KEYS': 'keys'};
+const PART_LABEL = {guitar: 'Guitar', bass: 'Bass', drums: 'Drums', rhythm: 'Rhythm guitar', keys: 'Keys'};
+const STEMS = {guitar: ['guitar'], bass: ['bass'], rhythm: ['rhythm'], keys: ['keys'], drums: ['drums', 'drums_1', 'drums_2', 'drums_3', 'drums_4', 'drums1', 'drums2', 'drums3', 'drums4']};
+
+function chParseChart(text) {
+  const sec = {};
+  let cur = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const h = line.match(/^\[(.+)\]$/);
+    if (h) { cur = h[1]; sec[cur] = []; continue; }
+    const m = cur && line.match(/^(\S+)\s*=\s*(.*)$/);
+    if (m) sec[cur].push([m[1], m[2].trim()]);
+  }
+  const meta = {};
+  for (const [k, v] of sec.Song || []) meta[k] = v.replace(/^"|"$/g, '');
+  const res = +meta.Resolution || 192;
+  const tempos = (sec.SyncTrack || []).map(([t, v]) => { const [ty, val] = v.split(/\s+/); return ty === 'B' ? {tick: +t, bpm: +val / 1000} : null; })
+    .filter(x => x && x.bpm > 0).sort((a, b) => a.tick - b.tick);
+  if (!tempos.length || tempos[0].tick > 0) tempos.unshift({tick: 0, bpm: 120});
+  const toSec = tick => {
+    let s = 0;
+    for (let i = 0; i < tempos.length; i++) {
+      const a = tempos[i], end = i + 1 < tempos.length ? Math.min(tick, tempos[i + 1].tick) : tick;
+      if (end <= a.tick) break;
+      s += (end - a.tick) / res * 60 / a.bpm;
+    }
+    return s;
+  };
+  const parts = {}, sp = {};
+  for (const name in sec) {
+    const m = name.match(/^(Easy|Medium|Hard|Expert)(Single|DoubleBass|Drums|DoubleRhythm|Keyboard)$/);
+    if (!m) continue;
+    const part = CH_SECTION[m[2]], diff = CH_DIFF[m[1]], drums = part === 'drums', out = [];
+    for (const [t, v] of sec[name]) {
+      const f = v.split(/\s+/);
+      if (f[0] === 'N') {
+        const fret = +f[1], len = +f[2] || 0;
+        const lane = drums ? (fret <= 4 ? fret : fret === 5 ? 4 : -1) : fret <= 4 ? fret : fret === 7 ? 2 : -1;   // open notes ride the middle lane
+        if (lane < 0) continue;
+        const t0 = toSec(+t);
+        out.push({t: t0, lane, tail: !drums && len ? toSec(+t + len) - t0 : 0});
+      } else if (f[0] === 'S' && f[1] === '2') (sp[part] ||= []).push([toSec(+t), toSec(+t + (+f[2] || 0))]);
+    }
+    if (out.length) (parts[part] ||= {})[diff] = out;
+  }
+  return {name: meta.Name, artist: meta.Artist, offset: +meta.Offset || 0, parts, sp};
+}
+function chParseMid(buf) {
+  const mid = parseMidi(buf), parts = {}, sp = {};
+  for (const tr of mid.tracks) {
+    const part = MID_TRACK[tr.name.toUpperCase().trim()];
+    if (!part) continue;
+    for (const n of tr.notes) {
+      const t0 = mid.sec(n.t0), len = mid.sec(n.t1) - t0;
+      if (n.m === 116) { (sp[part] ||= []).push([t0, t0 + len]); continue; }
+      for (const [diff, base] of [[0, 60], [1, 72], [2, 84], [3, 96]]) {
+        const lane = n.m - base;
+        if (lane >= 0 && lane <= 4) ((parts[part] ||= {})[diff] ||= []).push({t: t0, lane, tail: part === 'drums' ? 0 : len});
+      }
+    }
+  }
+  return {parts, sp, offset: 0};
+}
+const parseIni = text => {
+  const o = {};
+  for (const line of text.split(/\r?\n/)) { const m = line.match(/^\s*([A-Za-z_]+)\s*=\s*(.*?)\s*$/); if (m) o[m[1].toLowerCase()] = m[2]; }
+  return o;
+};
+// A missing level is made from Expert: fewer notes, fewer lanes, no chords below Hard
+function deriveLevel(src, d) {
+  const lanes = DIFFS[d].lanes, gap = [.75, .35, .16][d], map = lanes === 4 ? [0, 1, 2, 3, 3] : [0, 0, 1, 2, 2], out = [], seen = {};
+  let lastT = -9;
+  for (const g of src) {
+    const chord = Math.abs(g.t - lastT) < .03;
+    if (chord ? d < 2 : g.t - lastT < gap) continue;
+    const lane = lanes === 5 ? g.lane : map[g.lane], k = lane + ':' + Math.round(g.t * 200);
+    if (seen[k]) continue;
+    seen[k] = 1;
+    out.push({...g, lane});
+    if (!chord) lastT = g.t;
+  }
+  return out;
+}
+// Gems per part and level, in the game's own shape; lanes beyond a level's count fold inward
+function chBuild(data, ini) {
+  const offset = (data.offset || 0) + (+ini.delay || 0) / 1000, parts = {};
+  for (const part in data.parts) {
+    const spans = data.sp[part] || [];
+    for (const d in data.parts[part]) {
+      const lanes = DIFFS[d].lanes, seen = {};
+      const gems = data.parts[part][d].map(n => ({t: n.t + offset, lane: Math.min(lanes - 1, n.lane), tail: n.tail >= .25 ? n.tail : 0}))
+        .sort((a, b) => a.t - b.t || a.lane - b.lane)
+        .filter(g => { const k = g.lane + ':' + Math.round(g.t * 200); if (seen[k]) return false; seen[k] = 1; return true; });
+      gems.forEach(g => {
+        g.tailBeats = g.tail * 2;
+        const k = spans.findIndex(([a, b]) => g.t - offset >= a - .01 && g.t - offset <= b + .01);
+        g.surge = k >= 0 ? k : null;
+      });
+      (parts[part] ||= {})[d] = gems;
+    }
+    const ex = parts[part] && parts[part][3];
+    if (ex) for (let d = 0; d < 3; d++) if (!parts[part][d] || !parts[part][d].length) parts[part][d] = deriveLevel(ex, d);
+  }
+  return parts;
+}
+const hashStr = str => (([...str].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0).toString(36));
+async function chFromFiles(files) {
+  const by = n => files.find(f => f.name.toLowerCase() === n);
+  const chartF = by('notes.chart'), midF = by('notes.mid'), iniF = by('song.ini');
+  if (!chartF && !midF) throw new Error('No notes.chart or notes.mid in this folder.');
+  const data = chartF ? chParseChart(await chartF.text()) : chParseMid(await midF.arrayBuffer());
+  const ini = iniF ? parseIni(await iniF.text()) : {};
+  const audio = {};
+  for (const f of files) { const m = f.name.toLowerCase().match(/^(.+)\.(ogg|opus|mp3|wav|m4a)$/); if (m && m[1] !== 'preview') audio[m[1]] = f; }
+  if (!Object.keys(audio).length) throw new Error('No audio file (song.ogg, guitar.ogg …) in this folder.');
+  const parts = chBuild(data, ini);
+  if (!Object.keys(parts).length) throw new Error('This chart has no guitar, bass, drums, rhythm or keys notes.');
+  const plain = v => String(v || '').replace(/<[^>]*>/g, '').trim();   // Clone Hero names may carry <color> tags
+  const title = (plain(ini.name) || plain(data.name) || 'Clone Hero song').slice(0, 80), artist = (plain(ini.artist) || plain(data.artist)).slice(0, 60);
+  // song.ini's length wins; a stray note far past the end of the song is dropped
+  const iniLen = +ini.song_length / 1000;
+  if (iniLen > 10) for (const p of Object.values(parts)) for (const d in p) p[d] = p[d].filter(g => g.t <= iniLen + 2);
+  const end = iniLen > 10 ? iniLen - 3 : Math.max(...Object.values(parts).flatMap(p => Object.values(p).flatMap(g => g.map(x => x.t + x.tail))));
+  const artF = files.find(f => /^album\.(jpg|jpeg|png)$/i.test(f.name));
+  const art = artF ? (artF.url || (artF instanceof Blob ? URL.createObjectURL(artF) : null)) : null;
+  return {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
+          imported: true, art, ch: {parts, audio, buffers: null, duration: end + 3}};
+}
+// Decode the song's audio once, when it is first picked (a stem that won't decode is skipped)
+function chDecode(s) {
+  if (s.ch.decoding) return s.ch.decoding;
+  // decoded stems take a lot of memory (around half a gigabyte for a multitrack song): keep only this one
+  for (const o of LIST) if (o !== s && o.ch && o.ch.buffers && !(G && G.ch)) { o.ch.buffers = null; o.ch.decoding = null; }
+  s.ch.decoding = Promise.all(Object.entries(s.ch.audio).map(async ([n, f]) => {
+    try { return [n, await ac.decodeAudioData(await f.arrayBuffer())]; } catch { return null; }
+  })).then(list => {
+    const ok = list.filter(Boolean);
+    s.ch.buffers = Object.fromEntries(ok);
+    if (!ok.length) s.ch.error = true;
+    else s.ch.duration = Math.max(...ok.map(([, b]) => b.duration)) + .5;   // the song lasts as long as its audio
+  });
+  return s.ch.decoding;
+}
+const chPartOf = (c, s) => {
+  const av = Object.keys(s.ch.parts);
+  if (c.chPart && av.includes(c.chPart)) return c.chPart;
+  const want = c.inst && S.byId(c.inst).drums ? 'drums' : {lead: 'guitar', bass: 'bass', drums: 'drums'}[c.part];
+  return av.includes(want) ? want : av[0];
+};
+
+// Imported Clone Hero songs are kept in this browser's IndexedDB (they include audio, too big for localStorage)
+const idbOpen = () => new Promise((res, rej) => {
+  try {
+    const r = indexedDB.open('rock-stage', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('ch');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  } catch (e) { rej(e); }
+});
+const idbDo = (mode, fn) => idbOpen().then(db => new Promise((res, rej) => {
+  const tx = db.transaction('ch', mode), st = tx.objectStore('ch'), out = fn(st);
+  tx.oncomplete = () => res(out && out.result !== undefined ? out.result : out);
+  tx.onerror = () => rej(tx.error);
+}));
+const idbPut = (k, v) => idbDo('readwrite', st => st.put(v, k));
+const idbDel = k => idbDo('readwrite', st => st.delete(k));
+const idbAll = () => idbOpen().then(db => new Promise((res, rej) => {
+  const out = [], cur = db.transaction('ch').objectStore('ch').openCursor();
+  cur.onsuccess = () => { const c = cur.result; if (c) { out.push(c.value); c.continue(); } else res(out); };
+  cur.onerror = () => rej(cur.error);
+}));
+idbAll().then(async recs => {
+  for (const r of recs) {
+    try {
+      const s = await chFromFiles(r.files.map(f => new File([f.blob], f.name)));
+      if (!LIST.some(x => x.id === s.id)) LIST.unshift(s);
+    } catch {}
+  }
+  if (recs.length && !$('game').hidden && !$('g-menu').hidden) { renderSongs(); detail(); }
+}).catch(() => {});
+
+// A song library: an index.json plus one folder per song. Two sources share this loader:
+//  - the local version's charts/ folder, served next to the game (tools/charts_import.py builds it);
+//  - a private GitHub repository with the same layout, read with your read-only key.
+// Charts load at once; each song's audio is fetched only when that song is picked, never cached on disk.
+async function loadLibrary(read, source) {
+  const idx = JSON.parse(await read('index.json', 'text'));
+  if (!idx || !Array.isArray(idx.songs)) throw new Error('no index.json');
+  let added = 0;
+  const covers = [];
+  for (const song of idx.songs) {
+    const files = song.files.map(name => {
+      const path = song.dir + '/' + name;
+      return {name, url: source === 'local' ? 'charts/' + encodeURIComponent(song.dir) + '/' + encodeURIComponent(name) : null,
+              text: () => read(path, 'text'), arrayBuffer: () => read(path, 'buf'), blob: () => read(path, 'blob')};
+    });
+    try {
+      const s = await chFromFiles(files);
+      if (LIST.some(x => x.id === s.id)) continue;
+      s.local = true; s.source = source; LIST.unshift(s); added++;
+      const art = files.find(f => /^album\.(jpg|jpeg|png)$/i.test(f.name));
+      if (!s.art && art) covers.push([s, art]);
+    } catch {}
+  }
+  sortSongs();
+  if (!$('game').hidden && !$('g-menu').hidden) { renderSongs(); detail(); }
+  // covers that need the key arrive in the background, a few at a time
+  (async () => {
+    for (let i = 0; i < covers.length; i += 6) {
+      await Promise.all(covers.slice(i, i + 6).map(async ([s, f]) => { try { s.art = URL.createObjectURL(await f.blob()); } catch {} }));
+      if (!$('game').hidden && !$('g-menu').hidden) { renderSongs(); detail(); }
+    }
+  })();
+  return added;
+}
+const localRead = (path, kind) => fetch('charts/' + path.split('/').map(encodeURIComponent).join('/'), {cache: 'no-store'})
+  .then(r => { if (!r.ok) throw new Error(r.status); return kind === 'text' ? r.text() : kind === 'blob' ? r.blob() : r.arrayBuffer(); });
+loadLibrary(localRead, 'local').catch(() => {});
+
+// Private GitHub repository: the key stays in this browser only (localStorage), and is sent only to api.github.com
+const ghRead = (repo, key) => (path, kind) => fetch(`https://api.github.com/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}`, {
+  headers: {Authorization: 'Bearer ' + key, Accept: 'application/vnd.github.raw', 'X-GitHub-Api-Version': '2022-11-28'}, cache: 'no-store'
+}).then(r => { if (!r.ok) throw new Error(r.status === 401 ? 'The key was refused (check it, or create a new one).' : r.status === 404 ? 'Repository or file not found (check the name, and that the key can read that repository).' : 'GitHub answered ' + r.status); return kind === 'text' ? r.text() : kind === 'blob' ? r.blob() : r.arrayBuffer(); });
+async function ghConnect(repo, key, quiet) {
+  const msg = t => { $('gh-msg').textContent = t; };
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !key) { msg('Type the repository (owner/name) and your key.'); return; }
+  msg('Loading your songs from GitHub…');
+  try {
+    const n = await loadLibrary(ghRead(repo, key), 'github');
+    save('rock-gh', {repo, key});
+    $('gh-key').value = ''; $('gh-panel').dataset.on = '1';
+    msg(`Connected: ${n} songs from ${repo}. Pick one in the list; its audio streams when you play it.`);
+  } catch (e) {
+    msg(window.claude ? 'This claude.ai page can’t reach GitHub. Open the game from its GitHub Pages link instead.'
+      : quiet ? 'Couldn’t load your GitHub songs right now: ' + e.message : e.message || 'Couldn’t reach GitHub.');
+  }
+}
+$('gh-connect').addEventListener('click', () => ghConnect($('gh-repo').value.trim(), $('gh-key').value.trim()));
+$('gh-forget').addEventListener('click', () => {
+  save('rock-gh', null); $('gh-panel').dataset.on = '';
+  $('gh-msg').textContent = 'This browser forgot your key. Songs already listed stay until you reload.';
+});
+{
+  const saved = load('rock-gh', null);
+  if (saved && saved.repo) { $('gh-repo').value = saved.repo; if (saved.key) ghConnect(saved.repo, saved.key, true); }
+}
+
+// Real songs first, by artist and title; then MIDI imports; then the built-in originals
+function sortSongs() {
+  const cur = LIST[songIdx];
+  const rank = s => (s.ch ? 0 : s.imported ? 1 : 2), key = s => (s.band + ' ' + s.title).toLowerCase();
+  const order = new Map(LIST.map((s, i) => [s, i]));
+  LIST.sort((a, b) => rank(a) - rank(b) || (rank(a) < 2 ? key(a).localeCompare(key(b)) : order.get(a) - order.get(b)));
+  songIdx = Math.max(0, LIST.indexOf(cur));
+}
+
+async function chImport(fileList) {
+  const groups = {};
+  for (const f of fileList) {
+    const path = f.webkitRelativePath || f.name, dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
+    (groups[dir] ||= []).push(f);
+  }
+  let added = 0, skipped = 0;
+  const errors = [];
+  for (const dir in groups) {
+    const g = groups[dir];
+    if (!g.some(f => /^notes\.(chart|mid)$/i.test(f.name))) continue;
+    try {
+      const s = await chFromFiles(g);
+      if (LIST.some(x => x.id === s.id)) { skipped++; continue; }
+      LIST.unshift(s); added++;
+      idbPut(s.id, {files: g.map(f => ({name: f.name, blob: f}))}).catch(() => {});
+    } catch (err) { errors.push(`${dir.split('/').pop()}: ${err.message}`); }
+  }
+  $('i-msg').textContent = added
+    ? `Added ${added} Clone Hero song${added > 1 ? 's' : ''}${skipped ? ` (${skipped} already in the list)` : ''}. They stay in this browser.`
+    : errors.length ? 'Could not add: ' + errors.slice(0, 3).join(' · ') : skipped ? 'Those songs are already in your list.' : 'No Clone Hero song was found there: pick a folder that has notes.chart or notes.mid.';
+  if (added) { songIdx = 0; renderSongs(); detail(); loadWatch(); }
+}
+for (const id of ['c-folder', 'c-files']) {
+  $(id).addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) chImport(files); });
+}
+
+function playCH() {
+  stopRun();
+  const s = LIST[songIdx], ch = s.ch;
+  S.resume();
+  const layouts = mode === 'duo' ? LAYOUTS.duo : LAYOUTS.solo, T0 = ac.currentTime + 1.5, owned = new Set(), sources = [];
+  const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.connect(dest); src.start(T0); sources.push(src); };
+  const back = ac.createGain();
+  back.connect(S.out);
+  const ps = players().map((c, k) => {
+    const part = chPartOf(c, s), D = DIFFS[c.diff];
+    const gems = (ch.parts[part]?.[c.diff] || ch.parts[part]?.[3] || []).map(g => ({...g, lane: Math.min(D.lanes - 1, g.lane), hit: null, holding: false, dropped: false}));
+    const byLane = Array.from({length: D.lanes}, () => []);
+    gems.forEach(g => byLane[Math.min(D.lanes - 1, g.lane)].push(g));
+    const phrases = {};
+    for (const g of gems) if (g.surge !== null) (phrases[g.surge] ||= {total: 0, hit: 0, broken: false}).total++;
+    const bus = ac.createGain();
+    bus.connect(S.out);
+    const stems = (STEMS[part] || []).filter(n => ch.buffers[n] && !owned.has(n));
+    stems.forEach(n => { owned.add(n); startBuf(ch.buffers[n], bus); });
+    return {
+      k, c, inst: {title: PART_LABEL[part]}, part, D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases, layout: layouts[k], bus, stem: [],
+      base: gems.reduce((a, g) => a + 50 + g.tailBeats * 25, 0), holding: Array(5).fill(null), pressed: Array(5).fill(false), flash: Array(5).fill(0), sparks: [],
+      stats: {score: 0, combo: 0, max: 0, perfect: 0, great: 0, good: 0, miss: 0, over: 0, surges: 0},
+      crowd: .6, surge: 0, surgeOn: false, muted: false, failed: false, note: null, geo: null
+    };
+  });
+  for (const n in ch.buffers) if (!owned.has(n)) startBuf(ch.buffers[n], back);
+  G = {ch: true, noBeats: true, spb: .5, T0, players: ps, back, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
+       time: perf => S.ctxNow(perf) - T0 - (s.offset || 0)};
+  $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
+  $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
+  $('g-pause').hidden = true; $('g-board').hidden = true;
+  view('g-play');
+  resize();
+  requestAnimationFrame(frame);
+}
+
+// ---------- Charting: one part of a song, four ways ----------
+const frac = t => t - Math.floor(t);
+const near = (x, v) => Math.abs(x - v) < .02;
+const onBeat = t => near(frac(t), 0) || near(frac(t), 1);
+const on8 = t => onBeat(t) || near(frac(t), .5) || near(frac(t), 2 / 3);   // shuffle off-beats sit on the triplet
+
+function fitTrack(events, inst) {                            // move a part by octaves into the instrument's range
+  if (!events.length) return events;
+  const ms = events.flatMap(e => e.n), min = Math.min(...ms), max = Math.max(...ms), [lo, hi] = inst.range;
+  let k = Math.round((lo + hi - min - max) / 24);
+  while (min + 12 * k < lo && max + 12 * (k + 1) <= hi + 12) k++;
+  while (max + 12 * k > hi && min + 12 * (k - 1) >= lo - 12) k--;
+  return events.map(e => ({...e, n: e.n.map(m => m + 12 * k)}));
+}
+const partEvents = (a, part, inst) =>
+  part === 'drums' ? a.drums : fitTrack(part === 'bass' ? a.bass.map(e => ({t: e.t, d: e.d, n: [e.m], v: e.v})) : a.lead, inst);
+
+function chart(i, d, inst, part) {
+  if (LIST[i].ch) return (LIST[i].ch.parts[part]?.[d] || []).map(g => ({...g, hit: null}));
+  const a = arr(i), D = DIFFS[d], L = D.lanes, spb = 60 / a.bpm, sec = b => (b + COUNT) * spb;
+  const out = [];
+  if (part === 'drums') {
+    const seen = {};
+    for (const e of a.drums) {
+      let lane = DRUM_LANE[e.p];
+      const cym = lane === 2 || lane === 4, keeper = e.p === 'hhc' || e.p === 'ride' || e.p === 'hho';
+      if (D.id === 'easy') { if (!onBeat(e.t) || (cym && e.p !== 'crash')) continue; lane = cym ? 2 : Math.min(lane, 1); }
+      if (D.id === 'medium') { if (!on8(e.t) || keeper) continue; lane = cym ? 2 : lane; }
+      if (D.id === 'hard' && (!on8(e.t) || (keeper && !onBeat(e.t)))) continue;
+      const key = lane + ':' + Math.round(e.t * 48);
+      if (seen[key]) continue;
+      seen[key] = 1;
+      out.push({beat: e.t, t: sec(e.t), lane, tail: 0, tailBeats: 0});
+    }
+  } else {
+    const events = partEvents(a, part, inst);
+    let lastT = -9;
+    const kept = [];
+    for (const e of events) {
+      const gap = e.t - lastT;
+      const ok = D.id === 'extreme' ? gap >= .12
+        : D.id === 'hard' ? (on8(e.t) || e.d >= .5) && gap >= .24
+        : D.id === 'medium' ? on8(e.t) && gap >= .32
+        : (onBeat(e.t) || e.d >= 2) && gap >= .99;
+      if (!ok) continue;
+      const size = D.id === 'extreme' ? 3 : D.id === 'hard' && (onBeat(e.t) || e.d >= 1) ? 2 : D.id === 'medium' && e.d >= 1.5 ? 2 : 1;
+      kept.push({t: e.t, d: e.d, n: e.n.slice(0, size)});
+      lastT = e.t;
+    }
+    // Medium and Hard thin fast runs: drop every third note inside a run of quick notes
+    if (D.id === 'medium' || D.id === 'hard') {
+      const quick = D.id === 'hard' ? .51 : .76;
+      for (let k = kept.length - 2; k > 0; k--) {
+        if (k % 3 === 1 && kept[k].t - kept[k - 1].t < quick && kept[k + 1].t - kept[k].t < quick && kept[k].d < 1) kept.splice(k, 1);
+      }
+    }
+    // lanes follow the melody: placed by pitch within each section, nudged so up stays up
+    for (const s of a.sections) {
+      const grp = kept.filter(e => e.t >= s.start && e.t < s.start + s.bars * 4);
+      if (!grp.length) continue;
+      const ps = grp.map(e => e.n[0]), lo = Math.min(...ps), hi = Math.max(...ps);
+      let prevP = null, prevLane = 0;
+      for (const e of grp) {
+        const p = e.n[0];
+        let lane = hi === lo ? Math.floor(L / 2) : Math.round((p - lo) / (hi - lo) * (L - 1));
+        if (prevP !== null) {
+          if (p > prevP && lane <= prevLane) lane = Math.min(L - 1, prevLane + 1);
+          if (p < prevP && lane >= prevLane) lane = Math.max(0, prevLane - 1);
+          if (p === prevP) lane = prevLane;
+        }
+        const base = Math.min(lane, L - e.n.length);
+        e.n.forEach((m, k) => out.push({beat: e.t, t: sec(e.t), lane: base + k, tailBeats: e.d >= D.sus ? Math.max(.5, e.d - .25) : 0}));
+        prevP = p; prevLane = lane;
+      }
+    }
+    out.sort((x, y) => x.t - y.t || x.lane - y.lane);
+    const next = {};                                         // a hold never runs into the next note in its lane
+    for (let k = out.length - 1; k >= 0; k--) {
+      const g = out[k];
+      if (next[g.lane] !== undefined && g.beat + g.tailBeats > next[g.lane] - .25) g.tailBeats = Math.max(0, next[g.lane] - .25 - g.beat);
+      if (g.tailBeats < .5) g.tailBeats = 0;
+      next[g.lane] = g.beat;
+    }
+  }
+  out.sort((x, y) => x.t - y.t || x.lane - y.lane);
+  // Surge phrases: the opening of each chorus, the bridge and the back half of the solo
+  const keys = new Set();
+  for (const s of a.sections) {
+    if (s.type === 'C' || s.type === 'B') keys.add(Math.floor(s.start / 16));
+    if (s.type === 'S') keys.add(Math.floor((s.start + 16) / 16));
+  }
+  const count = {};
+  for (const g of out) { const k = Math.floor(g.beat / 16); if (keys.has(k)) count[k] = (count[k] || 0) + 1; }
+  for (const g of out) {
+    const k = Math.floor(g.beat / 16);
+    g.surge = keys.has(k) && count[k] >= 3 ? k : null;
+    g.tail = (g.tailBeats || 0) * spb;
+    g.hit = null;
+  }
+  return out;
+}
+
+// read-only hook for checking charts from the console
+window.RockStage = {chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0}))};
+
+const ratings = {};
+function rating(i, d, inst, part) {
+  const key = LIST[i].id + d + inst.id + part;
+  if (ratings[key]) return ratings[key];
+  const nps = chart(i, d, inst, part).length / songLen(i);
+  return (ratings[key] = Math.max(1, Math.min(5, Math.round(nps / 1.1))));
+}
+
+// ---------- Song select and player setup ----------
+const last = load('rock-last', {});
+let songIdx = Math.max(0, LIST.findIndex(s => s.id === last.song));
+let mode = 'solo';
+const cfg = [
+  {inst: S.inst.id, part: last.part || 'lead', diff: last.diff ?? 1},
+  {inst: last.inst2 || 'drums', part: last.part2 || 'drums', diff: last.diff2 ?? 1}
+];
+const partOf = c => (S.byId(c.inst).drums ? 'drums' : c.part);
+const view = id => ['g-menu', 'g-play', 'g-result'].forEach(x => { $(x).hidden = x !== id; });
+const bestKey = (i, c) => `${LIST[i].id}|${c.inst}|${partOf(c)}|${DIFFS[c.diff].id}`;
+const best = load('rock-best2', {});
+const players = () => (mode === 'duo' ? [cfg[0], cfg[1]] : [cfg[0]]);
+const needed = () => {
+  if (LIST[songIdx].ch) return [];
+  const a = arr(songIdx), list = players().map(c => S.byId(c.inst));
+  list.push(S.byId('bass'), S.byId('guitar'), S.byId('drums'));
+  if (a.rhythmInst) list.push(S.byId(a.rhythmInst));
+  return [...new Set(list)];
+};
+const instOptions = sel => S.INST.filter(x => !x.hidden).map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${x.title}</option>`).join('');
+const chPartOptions = (c, s) => Object.keys(s.ch.parts)
+  .map(k => `<option value="${k}"${chPartOf(c, s) === k ? ' selected' : ''}>${PART_LABEL[k]}</option>`).join('');
+const partOptions = c => [['lead', 'Lead'], ['bass', 'Bass line'], ['drums', 'Drum part']]
+  .map(([v, l]) => `<option value="${v}"${partOf(c) === v ? ' selected' : ''}>${l}</option>`).join('');
+
+function menu() {
+  stopRun();
+  view('g-menu');
+  $('g-title').textContent = 'Rock stage';
+  renderSongs();
+  detail();
+  loadWatch();
+  presence({st: 'lobby'});
+}
+// A cover for every song: the album art when there is one, otherwise colours and initials from its name
+function cover(s, big) {
+  const el = document.createElement('span');
+  el.className = big ? 'cover big' : 'cover';
+  if (s.art) {
+    const img = document.createElement('img');
+    img.src = s.art; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
+    el.append(img);
+  } else {
+    const h = parseInt(hashStr(s.title + s.band), 36) % 360;
+    el.style.background = `linear-gradient(135deg, hsl(${h} 70% 48%), hsl(${(h + 50) % 360} 65% 22%))`;
+    el.textContent = s.title.split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase();
+  }
+  return el;
+}
+function renderSongs() {
+  const list = $('g-songs');
+  list.innerHTML = '';
+  LIST.forEach((s, i) => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.className = 'song'; b.dataset.i = i; b.setAttribute('aria-current', i === songIdx);
+    const t = document.createElement('b'), sp = document.createElement('span'), em = document.createElement('em');
+    t.textContent = s.title;                                   // imported titles come from files: text only
+    sp.textContent = `${s.band} · ${fmt(songLen(i))} · ${s.ch ? 'Clone Hero chart' : s.bpm + ' bpm'}`;
+    const bk = best[bestKey(i, cfg[0])];
+    em.textContent = bk ? starText(bk.stars) : '';
+    const txt = document.createElement('span');
+    txt.className = 'song-text';
+    txt.append(t, sp);
+    b.append(cover(s), txt, em); li.append(b); list.append(li);
+  });
+}
+function detail() {
+  const vm = mode === 'video';
+  ['solo', 'duo', 'online', 'video'].forEach(m => $('m-' + m).setAttribute('aria-pressed', m === mode));
+  $('g-songs').hidden = vm; $('g-importbox').hidden = vm; $('v-list').hidden = !vm; $('v-panel').hidden = !vm;
+  $('p1-pair').hidden = vm; $('p1-who').hidden = vm;
+  if (vm) { $('p2').hidden = true; $('g-online').hidden = true; $('d-remove').hidden = true; detailVideo(); return; }
+  const s = LIST[songIdx], c = cfg[0], inst = S.byId(c.inst);
+  $('d-cover').replaceChildren(cover(s, true));
+  $('g-menu').style.setProperty('--art', s.art ? `url("${s.art}")` : 'none');
+  $('d-title').textContent = s.title;
+  $('d-band').textContent = s.band;
+  $('d-meta').textContent = s.ch
+    ? `${fmt(songLen(songIdx))} · ${FEELS.clonehero} · parts: ${Object.keys(s.ch.parts).map(k => PART_LABEL[k]).join(', ')}`
+    : `${fmt(songLen(songIdx))} · ${s.bpm} bpm${s.imported ? '' : ' · key of ' + s.key} · ${FEELS[s.feel]}`;
+  $('d-inst').parentElement.hidden = !!s.ch;
+  $('ch-sync').hidden = !s.ch;
+  if (s.ch) { $('ch-offset').value = s.offset || 0; $('ch-off').textContent = `${Math.round((s.offset || 0) * 1000)} ms`; }
+  $('d-remove').hidden = !s.imported || !!s.local;
+  $('d-diffs').innerHTML = DIFFS.map((D, d) => {
+    const b = best[bestKey(songIdx, {...c, diff: d})], r = rating(songIdx, d, inst, s.ch ? chPartOf(c, s) : partOf(c));
+    return `<button role="radio" data-d="${d}" aria-checked="${d === c.diff}"><b>${D.label}</b><span class="dots">${'●'.repeat(r)}${'○'.repeat(5 - r)}</span><span>${b ? starText(b.stars) + ' · ' + b.score.toLocaleString() : 'Not played'}</span></button>`;
+  }).join('');
+  $('d-inst').innerHTML = instOptions(c.inst);
+  $('d-part').innerHTML = s.ch ? chPartOptions(c, s) : partOptions(c);
+  $('d-part').disabled = !s.ch && inst.drums;
+  $('p2').hidden = mode !== 'duo';
+  $('p2-inst').innerHTML = instOptions(cfg[1].inst);
+  $('p2-part').innerHTML = s.ch ? chPartOptions(cfg[1], s) : partOptions(cfg[1]);
+  $('p2-part').disabled = !s.ch && S.byId(cfg[1].inst).drums;
+  $('p2-inst').parentElement.hidden = !!s.ch;
+  $('p2-diff').value = cfg[1].diff;
+  $('g-online').hidden = mode !== 'online';
+  $('d-keys').textContent = mode === 'duo'
+    ? 'Player 1: A S D F G, boost Q · Player 2: H J K L ;, boost Enter · P pauses'
+    : 'Keys: D F J K L (or tap the lanes) · Space: boost · P: pause';
+  $('d-play').textContent = mode === 'online' && room ? 'Start for everyone in the room' : 'Play';
+  $('g-songs').querySelectorAll('.song').forEach(b => b.setAttribute('aria-current', +b.dataset.i === songIdx));
+  save('rock-last', {song: s.id, part: cfg[0].part, diff: cfg[0].diff, inst2: cfg[1].inst, part2: cfg[1].part, diff2: cfg[1].diff});
+  presence({inst: S.byId(cfg[0].inst).title, diff: DIFFS[cfg[0].diff].label});
+}
+let watch = null;
+function loadWatch() {
+  clearInterval(watch);
+  if (mode === 'video') { $('d-play').disabled = !videos[vIdx]?.chart; $('d-load').textContent = ''; return; }
+  const sel = LIST[songIdx];
+  if (sel.ch) {
+    $('d-play').disabled = !sel.ch.buffers;
+    $('d-load').textContent = sel.ch.buffers ? '' : 'Loading the song’s audio…';
+    chDecode(sel).then(() => {
+      if (LIST[songIdx] !== sel) return;
+      $('d-play').disabled = !!sel.ch.error;
+      $('d-load').textContent = sel.ch.error ? 'This browser can’t play the song’s audio files (try Chrome or Edge).' : '';
+      detail();
+    });
+    return;
+  }
+  const tick = () => {
+    const list = needed();
+    list.forEach(S.load);
+    const ready = list.every(S.isLoaded);
+    $('d-play').disabled = !ready;
+    $('d-load').textContent = ready ? '' : `Getting the band ready… ${list.filter(S.isLoaded).length} of ${list.length} instruments`;
+    if (ready) clearInterval(watch);
+  };
+  tick();
+  watch = setInterval(tick, 300);
+}
+$('g-songs').addEventListener('click', e => {
+  const b = e.target.closest('.song');
+  if (!b) return;
+  if (+b.dataset.i === songIdx && e.detail > 1) { startPressed(); return; }   // double-click plays
+  songIdx = +b.dataset.i; detail(); loadWatch();
+});
+$('d-diffs').addEventListener('click', e => { const b = e.target.closest('[data-d]'); if (b) { cfg[0].diff = +b.dataset.d; detail(); renderSongs(); } });
+$('d-inst').addEventListener('change', e => {
+  cfg[0].inst = e.target.value;
+  S.select(e.target.value); S.pause(true);
+  $('g-inst').textContent = S.inst.title;
+  detail(); renderSongs(); loadWatch();
+});
+$('d-part').addEventListener('change', e => { if (LIST[songIdx].ch) cfg[0].chPart = e.target.value; else cfg[0].part = e.target.value; detail(); renderSongs(); });
+$('p2-inst').addEventListener('change', e => { cfg[1].inst = e.target.value; detail(); loadWatch(); });
+$('p2-part').addEventListener('change', e => { if (LIST[songIdx].ch) cfg[1].chPart = e.target.value; else cfg[1].part = e.target.value; detail(); });
+$('ch-offset').addEventListener('input', e => {
+  const s = LIST[songIdx];
+  if (!s.ch) return;
+  s.offset = +e.target.value; $('ch-off').textContent = `${Math.round(s.offset * 1000)} ms`;
+});
+$('p2-diff').addEventListener('change', e => { cfg[1].diff = +e.target.value; detail(); });
+for (const m of ['solo', 'duo', 'online', 'video']) $('m-' + m).addEventListener('click', () => { mode = m; detail(); loadWatch(); if (m === 'online') connectRoom(); });
+$('d-play').addEventListener('click', () => startPressed());
+$('d-nofail').checked = load('rock-nofail', false);
+$('d-nofail').addEventListener('change', e => save('rock-nofail', e.target.checked));
+$('d-remove').addEventListener('click', () => {
+  const s = LIST[songIdx];
+  if (!s.imported) return;
+  const k = store.findIndex(r => r.id === s.id);
+  if (k >= 0) { store.splice(k, 1); save('rock-midi', store); }
+  if (s.ch) idbDel(s.id).catch(() => {});
+  LIST.splice(songIdx, 1);
+  songIdx = 0; renderSongs(); detail(); loadWatch();
+});
+$('games-btn').addEventListener('click', () => {
+  S.pause(true); S.resume();
+  cfg[0].inst = S.inst.id;
+  $('game').hidden = false;
+  $('g-inst').textContent = S.inst.title;
+  menu();
+  $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'});
+});
+function close() { stopRun(); clearInterval(watch); $('game').hidden = true; S.pause(false); presence({st: 'away'}); }
+$('g-close').addEventListener('click', close);
+$('r-retry').addEventListener('click', () => startPressed());
+$('r-songs').addEventListener('click', menu);
+$('p-resume').addEventListener('click', () => pause(false));
+$('p-restart').addEventListener('click', () => (G && G.video ? playVideo(G.record) : play()));
+$('p-quit').addEventListener('click', menu);
+
+// ---------- MIDI import ----------
+let pending = null;
+$('i-file').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  $('i-msg').textContent = '';
+  try {
+    const buf = await f.arrayBuffer(), mid = parseMidi(buf), parts = midiParts(mid);
+    if (!parts.length) throw new Error('No notes were found in this file.');
+    const lead = guessLead(parts);
+    pending = {buf, mid, parts};
+    $('i-title').value = f.name.replace(/\.(mid|midi)$/i, '').slice(0, 60);
+    const opt = (sel, none) => (none ? '<option value="-1">None</option>' : '') + parts.map((g, i) => (g.drums ? '' : `<option value="${i}"${i === sel ? ' selected' : ''}></option>`)).join('');
+    $('i-lead').innerHTML = opt(lead, false);
+    $('i-bass').innerHTML = opt(guessBass(parts, lead), true);
+    for (const id of ['i-lead', 'i-bass']) {                // track names come from the file: text only
+      [...$(id).options].forEach(o => { const g = parts[+o.value]; if (g) o.textContent = `${g.name} · ${g.notes.length} notes`; });
+    }
+    $('i-panel').hidden = false;
+  } catch (err) {
+    $('i-msg').textContent = err.message || 'This file could not be read.';
+  }
+});
+$('i-cancel').addEventListener('click', () => { pending = null; $('i-panel').hidden = true; });
+$('i-add').addEventListener('click', () => {
+  if (!pending) return;
+  const rec = {id: 'midi-' + Date.now().toString(36), title: ($('i-title').value.trim() || 'Imported song').slice(0, 60),
+    data: b64(pending.buf), lead: +$('i-lead').value, bass: +$('i-bass').value};
+  if (!addImported(rec)) { $('i-msg').textContent = 'That track has no notes to play. Pick another lead track.'; return; }
+  store.unshift(rec);
+  $('i-msg').textContent = save('rock-midi', store) ? 'Added. It is saved in this browser.' : 'Added for this visit (this browser could not save it).';
+  pending = null; $('i-panel').hidden = true;
+  songIdx = 0; renderSongs(); detail(); loadWatch();
+});
+
+// ---------- A run ----------
+let G = null;      // the song being played and everyone playing it
+
+function makePlayer(k, c, a, layout) {
+  const inst = S.byId(c.inst), part = partOf(c), D = DIFFS[c.diff];
+  const gems = chart(songIdx, c.diff, inst, part);
+  const bus = ac.createGain();
+  bus.connect(S.out);
+  const dest = part === 'drums' ? bus : inst.id === 'guitar' ? S.drive(bus, .55).input : inst.synth === 'triangle' ? S.tri(bus) : bus;
+  const theremin = part !== 'drums' && inst.synth === 'theremin' ? S.theremin(bus) : null;
+  const byLane = Array.from({length: D.lanes}, () => []);
+  gems.forEach(g => byLane[g.lane].push(g));
+  const phrases = {};
+  for (const g of gems) if (g.surge !== null) (phrases[g.surge] ||= {total: 0, hit: 0, broken: false}).total++;
+  return {
+    k, c, inst, part, D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases, layout, bus, dest, theremin,
+    stem: partEvents(a, part, inst), base: gems.reduce((s, g) => s + 50 + g.tailBeats * 25, 0),
+    holding: Array(5).fill(null), pressed: Array(5).fill(false), flash: Array(5).fill(0), sparks: [],
+    stats: {score: 0, combo: 0, max: 0, perfect: 0, great: 0, good: 0, miss: 0, over: 0, surges: 0},
+    crowd: .6, surge: 0, surgeOn: false, muted: false, failed: false, note: null, geo: null
+  };
+}
+
+function play(delay = .4, runId = null) {
+  if (LIST[songIdx].ch) { playCH(); return; }
+  stopRun();
+  const a = arr(songIdx), spb = 60 / a.bpm;
+  S.resume();
+  const layouts = mode === 'duo' ? LAYOUTS.duo : LAYOUTS.solo;
+  const ps = players().map((c, k) => makePlayer(k, c, a, layouts[k]));
+  const back = ac.createGain();
+  back.connect(S.out);
+  back.gain.value = .55;
+  const amp = S.drive(back, .7);
+  const T0 = ac.currentTime + Math.max(.4, delay);
+  const at = beat => T0 + (beat + COUNT) * spb;
+  for (let k = 0; k < COUNT; k++) S.click(at(k - COUNT), k === 0, back);
+  const tracks = [];
+  // each player's own part, muted while they miss
+  for (const p of ps) {
+    tracks.push({ev: p.stem, i: 0, fn: (e, when, idx) => {
+      if (p.failed) return;
+      if (p.part === 'drums') { S.pad(e.p, e.v, when, p.dest); return; }
+      if (p.theremin) {
+        p.theremin.freq(440 * 2 ** ((e.n[e.n.length - 1] - 69) / 12), when);
+        p.theremin.level(.55, when, .02);
+        const nx = p.stem[idx + 1], end = when + e.d * spb;
+        if (!nx || at(nx.t) > end + .05) p.theremin.level(0, end, .05);
+        return;
+      }
+      for (const m of e.n) S.note(p.inst, m, (e.v || .8) * (e.n.length > 1 ? .85 : 1), when, e.d * spb, p.dest);
+    }});
+  }
+  // the band fills in every part nobody is playing
+  const has = part => ps.some(p => p.part === part);
+  const bassInst = S.byId('bass'), gtr = S.byId('guitar'), rInst = a.rhythmInst ? S.byId(a.rhythmInst) : gtr;
+  const rDest = a.rhythmInst ? back : amp.input;
+  tracks.push({ev: a.rhythm, i: 0, fn: (e, when) => { for (const m of e.n) S.note(rInst, m, e.v, when, e.d * spb, rDest); }});
+  if (!has('bass')) tracks.push({ev: a.bass, i: 0, fn: (e, when) => S.note(bassInst, e.m, e.v * .9, when, e.d * spb, back)});
+  if (!has('drums')) tracks.push({ev: a.drums, i: 0, fn: (e, when) => S.pad(e.p, e.v, when, back)});
+  if (!has('lead')) tracks.push({ev: a.lead, i: 0, fn: (e, when) => { for (const m of e.n) S.note(gtr, m, .6, when, e.d * spb, amp.input); }});
+
+  G = {a, spb, T0, players: ps, back, tracks, runId, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => S.ctxNow(perf) - T0};
+  G.timer = setInterval(schedule, 25);
+  schedule();
+  const s = LIST[songIdx];
+  $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
+  $('h-song').textContent = `${s.title} — ${s.band}`;
+  $('g-pause').hidden = true;
+  $('g-board').hidden = !(mode === 'online' && room);
+  view('g-play');
+  resize();
+  presence({st: 'play', score: 0, combo: 0, pct: 0, run: runId, song: s.id});
+  requestAnimationFrame(frame);
+}
+
+// Lookahead scheduler: queue every event in the next quarter second on the audio clock
+function schedule() {
+  if (!G) return;
+  const horizon = ac.currentTime + .25;
+  for (const tr of G.tracks) {
+    while (tr.i < tr.ev.length) {
+      const e = tr.ev[tr.i], when = G.T0 + (e.t + COUNT) * G.spb;
+      if (when > horizon) break;
+      if (when >= ac.currentTime - .02) tr.fn(e, when, tr.i);
+      tr.i++;
+    }
+  }
+}
+
+function stopRun() {
+  if (!G) return;
+  clearInterval(G.timer);
+  if (G.video) {
+    if (G.record) saveRecording();
+    try { G.yt?.destroy?.(); } catch {}
+    $('g-video').innerHTML = ''; $('g-play').classList.remove('with-video');
+    G = null;
+    return;
+  }
+  const t = ac.currentTime, buses = [G.back, ...G.players.map(p => p.bus)];
+  (G.sources || []).forEach(x => { try { x.stop(t + .3); } catch {} });
+  for (const b of buses) { b.gain.cancelScheduledValues(t); b.gain.setTargetAtTime(0, t, .08); }
+  G.players.forEach(p => p.theremin && p.theremin.stop(t));
+  setTimeout(() => buses.forEach(b => b.disconnect()), 1500);
+  if (ac.state === 'suspended') ac.resume();
+  G = null;
+}
+
+const songTime = perf => G.time(perf);
+const mult = p => Math.min(4, 1 + Math.floor(p.stats.combo / 10)) * (p.surgeOn ? 2 : 1);
+function mute(p) { if (p.muted) return; p.muted = true; if (G.video) G.yt?.setVolume?.(30); else p.bus.gain.setTargetAtTime(0, ac.currentTime, .012); }   // a video can't lose one part, so it dips
+function unmute(p) { if (!p.muted || p.failed) return; p.muted = false; if (G.video) G.yt?.setVolume?.(100); else p.bus.gain.setTargetAtTime(1, ac.currentTime, .004); }
+const notice = (p, text) => { p.note = {text, t: performance.now()}; };
+
+// ---------- Hitting ----------
+function press(p, lane, perf) {
+  if (!G || G.paused || p.failed || lane >= p.D.lanes) return;
+  p.pressed[lane] = true;
+  if (G.record) {
+    const n = {t: songTime(perf), lane};
+    G.recOpen[lane] = n; G.rec.push(n);
+    p.stats.combo = G.rec.length; p.flash[lane] = 1; spark(p, lane);
+    return;
+  }
+  const t = songTime(perf), L = p.byLane[lane];
+  let g = null;
+  for (let j = p.ptr[lane]; j < L.length && L[j].t <= t + WIN.good; j++) {
+    const c = L[j];
+    if (!c.hit && Math.abs(c.t - t) <= WIN.good && (!g || Math.abs(c.t - t) < Math.abs(g.t - t))) g = c;
+  }
+  if (!g) {                                          // a press with nothing to hit
+    fx(p, {kind: 'bad', lane});
+    if (p.stats.combo >= 10 && !REDUCED) p.shake = .8;
+    p.stats.over++; p.stats.combo = 0; p.crowd -= .025;
+    mute(p); S.clunk();
+    return;
+  }
+  unmute(p);                                         // sound first: the part is already scheduled
+  const err = Math.abs(g.t - t), st = p.stats;
+  g.hit = err <= WIN.perfect ? 'perfect' : err <= WIN.great ? 'great' : 'good';
+  st[g.hit]++;
+  st.combo++;
+  st.max = Math.max(st.max, st.combo);
+  st.score += 50 * mult(p);
+  p.crowd = Math.min(1, p.crowd + (p.surgeOn ? .02 : .012));
+  if (g.tail) { g.holding = true; p.holding[lane] = g; }
+  if (g.surge !== null) {
+    const ph = p.phrases[g.surge];
+    if (++ph.hit === ph.total && !ph.broken) {
+      p.surge = Math.min(1, p.surge + .25);
+      notice(p, p.surge >= .5 && !p.surgeOn ? `Boost ready! Press ${p.layout.surgeKey}` : 'Boost phrase!');
+    }
+  }
+  if ([50, 100, 200, 300, 500].includes(st.combo)) notice(p, `${st.combo} note streak!`);
+  else if ([10, 20, 30].includes(st.combo)) notice(p, `×${1 + st.combo / 10} multiplier!`);
+  p.flash[lane] = 1;
+  fx(p, {kind: 'ring', lane});
+  fx(p, {kind: 'word', lane, grade: g.hit});
+  spark(p, lane, g.hit === 'perfect');
+}
+function lift(p, lane, perf) {
+  if (!G || lane >= p.D.lanes) return;
+  p.pressed[lane] = false;
+  if (G.record) {
+    const n = G.recOpen[lane];
+    if (n) { n.d = Math.max(0, songTime(perf) - n.t); G.recOpen[lane] = null; }
+    return;
+  }
+  const g = p.holding[lane];
+  if (!g) return;
+  p.holding[lane] = null;
+  g.holding = false;
+  if (songTime(perf) < g.t + g.tail - .12) { g.dropped = true; mute(p); }   // let go early: the note stops
+}
+function activateSurge(p) {
+  if (!G || p.surgeOn || p.surge < .5 || G.paused || p.failed) return;
+  p.surgeOn = true; p.stats.surges++;
+  notice(p, 'Boost! Double points');
+  fx(p, {kind: 'boost'});
+  if (!REDUCED) p.shake = .6;
+}
+
+const stampOf = e => (e.timeStamp > 1e12 ? performance.now() : e.timeStamp);
+function findKey(code) {
+  if (!G) return null;
+  for (const p of G.players) {
+    const l = p.layout.lanes.findIndex(k => k.includes(code));
+    if (l >= 0 && l < p.D.lanes) return {p, l};
+    if (p.layout.surge.includes(code)) return {p, l: 'surge'};
+  }
+  return null;
+}
+addEventListener('keydown', e => {
+  if ($('game').hidden) return;
+  if (!$('g-menu').hidden) {                        // song select: arrows, Enter, Esc
+    if (e.target.matches?.('select, input')) return;
+    if ((e.code === 'ArrowDown' || e.code === 'ArrowUp') && mode === 'video') {
+      e.preventDefault();
+      if (videos.length) { vIdx = (vIdx + (e.code === 'ArrowDown' ? 1 : videos.length - 1)) % videos.length; detail(); loadWatch(); }
+    } else if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
+      e.preventDefault();
+      songIdx = (songIdx + (e.code === 'ArrowDown' ? 1 : LIST.length - 1)) % LIST.length;
+      detail(); loadWatch();
+      $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'});
+    } else if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') {
+      e.preventDefault(); cfg[0].diff = Math.max(0, Math.min(3, cfg[0].diff + (e.code === 'ArrowRight' ? 1 : -1))); detail(); renderSongs();
+    } else if (e.code === 'Enter' && !$('d-play').disabled) { e.preventDefault(); startPressed(); }
+    else if (e.code === 'Escape') { e.preventDefault(); close(); }
+    return;
+  }
+  if (!$('g-result').hidden) {
+    if (e.code === 'Escape') { e.preventDefault(); menu(); }
+    if (e.code === 'Enter') { e.preventDefault(); startPressed(); }
+    return;
+  }
+  if (!G) return;
+  if (e.code === 'KeyP' || e.code === 'Escape') { e.preventDefault(); pause(!G.paused); return; }
+  const hit = findKey(e.code);
+  if (!hit) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (hit.l === 'surge') activateSurge(hit.p); else press(hit.p, hit.l, stampOf(e));
+}, true);
+addEventListener('keyup', e => {
+  const hit = findKey(e.code);
+  if (hit && hit.l !== 'surge') lift(hit.p, hit.l, stampOf(e));
+}, true);
+addEventListener('blur', () => { if (G && !G.paused && !(mode === 'online' && room)) pause(true); });
+
+function pause(on) {
+  if (!G) return;
+  G.paused = on;
+  $('g-pause').hidden = !on;
+  if (on) G.players.forEach(p => p.holding.forEach((g, l) => { if (g) lift(p, l, performance.now()); }));
+  if (G.video) { if (on) G.yt?.pauseVideo?.(); else { G.yt?.playVideo?.(); requestAnimationFrame(frame); } return; }
+  if (on) ac.suspend(); else ac.resume().then(() => requestAnimationFrame(frame));
+}
+
+// ---------- The highways ----------
+const cv = $('g-canvas'), g2 = cv.getContext('2d');
+let W = 0, H = 0;
+const touches = new Map();
+function resize() {
+  const r = cv.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1);
+  W = r.width; H = r.height;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  g2.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+const cro = new ResizeObserver(() => { if (G) resize(); });
+cro.observe(cv);
+cv.addEventListener('pointerdown', e => {
+  if (!G) return;
+  e.preventDefault();
+  const x = e.clientX - cv.getBoundingClientRect().left;
+  for (const p of G.players) {
+    const g = p.geo;
+    if (!g) continue;
+    const l = Math.floor((x - (g.cx - g.wb / 2)) / (g.wb / p.D.lanes));
+    if (l >= 0 && l < p.D.lanes) { touches.set(e.pointerId, {p, l}); press(p, l, e.timeStamp); return; }
+  }
+});
+const untouch = e => { const h = touches.get(e.pointerId); if (h) { lift(h.p, h.l, e.timeStamp); touches.delete(e.pointerId); } };
+cv.addEventListener('pointerup', untouch);
+cv.addEventListener('pointercancel', untouch);
+
+// ---------- Effects: sparks, rings, judgement words, shake ----------
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const LIGHT = ['#c9fff8', '#ffd0d6', '#fff0c2', '#dfe6ff', '#ffd9b3'];
+const DARK = ['#1d6e66', '#9a2c39', '#9a7419', '#3a4ea3', '#9a5210'];
+const MULT_COL = ['#d8b46c', '#8fa8ff', '#7bd389', '#ff9f43'];
+const JUDGE = {perfect: ['PERFECT', '#ffd166'], great: ['GREAT', '#efe9e1'], good: ['GOOD', '#8fa8ff']};
+const hexA = (h, a) => `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})`;
+function spark(p, lane, big) {
+  if (!p.geo) return;
+  const x = p.geo.X(lane, 0), y = p.geo.Y(0), n = REDUCED ? 4 : big ? 26 : 16;
+  for (let k = 0; k < n; k++) {
+    const a = -Math.PI * (.1 + .8 * Math.random()), sp = 2 + Math.random() * (big ? 8 : 6);
+    p.sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 1.2, life: 1, c: k % 3 ? COLORS[lane] : '#fff3c4', w: 1.5 + Math.random() * 2});
+  }
+  if (p.sparks.length > 260) p.sparks.splice(0, p.sparks.length - 260);
+}
+const fx = (p, o) => { (p.fx ||= []).push({...o, t0: performance.now()}); if (p.fx.length > 40) p.fx.shift(); };
+
+function frame() {
+  if (!G || G.paused) return;
+  if (G.video) pollVideo();
+  const now = performance.now(), t = songTime(now), dt = Math.max(0, Math.min(.1, t - G.lastT));
+  G.lastT = t;
+  const noFail = $('d-nofail').checked;   // can't-lose mode: the crowd meter never ends the song
+  for (const p of G.players) {
+    if (p.failed) continue;
+    const st = p.stats;
+    p.byLane.forEach((L, l) => {                     // notes that slid past the line are misses
+      while (p.ptr[l] < L.length && (L[p.ptr[l]].hit || L[p.ptr[l]].t < t - WIN.good)) {
+        const g = L[p.ptr[l]];
+        if (!g.hit) {
+          fx(p, {kind: 'bad', lane: l});
+          if (st.combo >= 10 && !REDUCED) p.shake = 1;          // a big streak breaking shakes the highway
+          g.hit = 'miss'; st.miss++; st.combo = 0; p.crowd -= .045; mute(p);
+          if (g.surge !== null) p.phrases[g.surge].broken = true;
+        }
+        p.ptr[l]++;
+      }
+    });
+    p.holding.forEach((g, l) => {                    // held notes pay out while held
+      if (!g) return;
+      st.score += 25 * mult(p) * dt / G.spb;
+      if (t >= g.t + g.tail) { g.holding = false; g.done = true; p.holding[l] = null; }
+    });
+    if (p.surgeOn) { p.surge -= dt / G.spb / 32; if (p.surge <= 0) { p.surge = 0; p.surgeOn = false; } }
+    p.crowd = Math.min(1, p.crowd);
+    if (p.crowd <= 0) {
+      if (noFail) p.crowd = 0;
+      else { p.failed = true; p.failedAt = t; mute(p); notice(p, 'Failed'); }
+    }
+  }
+  if (G.players.every(p => p.failed)) { finish(); return; }
+  draw(t);
+  topHud(t);
+  if (mode === 'online' && room && now - G.lastPresence > 300) {
+    G.lastPresence = now;
+    const p = G.players[0];
+    presence({score: Math.floor(p.stats.score), combo: p.stats.combo, pct: pctOf(p), st: p.failed ? 'failed' : 'play'});
+    renderBoard();
+  }
+  if (t > G.endT || G.ended) finish();
+  else requestAnimationFrame(frame);
+}
+
+function draw(t) {
+  // how loud the music is right now drives the lights and the crowd
+  G.energy = Math.max(Math.min(1, S.level() * 4), (G.energy || 0) * .92);
+  const e = G.energy, n = G.players.length;
+  if (G.video) {                                     // the clip plays beside the highway, never under it
+    g2.clearRect(0, 0, W, H);
+    G.players.forEach(p => highway(p, t, 0, W, e));
+    return;
+  }
+  stage(t, e, G.players.some(p => p.surgeOn));
+  G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
+}
+
+// The concert around the highway: sweeping lights and a crowd that jumps with the music and your streak
+function stage(t, e, boost) {
+  const bg = g2.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, boost ? '#062421' : '#1b1022'); bg.addColorStop(.6, '#0b080d'); bg.addColorStop(1, '#050405');
+  g2.fillStyle = bg; g2.fillRect(0, 0, W, H);
+  const hues = boost ? ['#56d6c9', '#8fe8ff', '#56d6c9', '#8fe8ff'] : ['#ffd166', '#ff7a8a', '#56d6c9', '#8fa8ff'];
+  g2.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 4; i++) {
+    const x0 = W * (.12 + .25 * i), a = Math.sin(t * .45 + i * 1.9) * .5, sp = .12, L = H * 1.2;
+    const gr = g2.createLinearGradient(x0, 0, x0 + Math.sin(a) * L, Math.cos(a) * L);
+    gr.addColorStop(0, hexA(hues[i], .16 + .3 * e)); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g2.fillStyle = gr;
+    g2.beginPath(); g2.moveTo(x0, 0);
+    g2.lineTo(x0 + Math.sin(a - sp) * L, Math.cos(a - sp) * L); g2.lineTo(x0 + Math.sin(a + sp) * L, Math.cos(a + sp) * L);
+    g2.closePath(); g2.fill();
+    g2.fillStyle = hexA(hues[i], .5 + .5 * e);
+    g2.beginPath(); g2.arc(x0, 4, 7, 0, Math.PI * 2); g2.fill();
+  }
+  const haze = g2.createRadialGradient(W / 2, H, 0, W / 2, H, H * .8);
+  haze.addColorStop(0, hexA(boost ? '#56d6c9' : '#d8b46c', .08 + .1 * e)); haze.addColorStop(1, 'rgba(0,0,0,0)');
+  g2.fillStyle = haze; g2.fillRect(0, 0, W, H);
+  g2.globalCompositeOperation = 'source-over';
+  const hype = Math.min(1, Math.max(...G.players.map(p => p.stats.combo)) / 40) + (boost ? .4 : 0);
+  for (const [row, col, size, base] of [[1, '#140d15', .8, H - 30], [0, '#070507', 1, H - 4]]) {
+    g2.fillStyle = col;
+    for (let i = 0, x = row * 17; x < W + 30; i++, x += 34 * size) {
+      const jump = REDUCED ? 0 : Math.max(0, Math.sin(t * (6 + (i % 3)) + i * 1.7)) * (2 + 16 * hype * (.4 + e)), y = base - jump, r = (10 + (i % 3) * 2) * size;
+      g2.beginPath(); g2.arc(x, y - r * 2.4, r, 0, Math.PI * 2); g2.fill();
+      g2.beginPath(); g2.ellipse(x, y, r * 1.7, r * 1.6, 0, Math.PI, 0); g2.fill();
+      if (hype > .35 && i % 3 === row) {                  // hands up
+        g2.strokeStyle = col; g2.lineWidth = 5 * size; g2.lineCap = 'round';
+        g2.beginPath(); g2.moveTo(x - r, y - r * 1.2); g2.lineTo(x - r * 1.6, y - r * 4.2); g2.moveTo(x + r, y - r * 1.2); g2.lineTo(x + r * 1.6, y - r * 4.2); g2.stroke();
+      }
+    }
+  }
+}
+
+function gem(x, y, rx, ry, lane, star, miss, s) {
+  g2.fillStyle = 'rgba(0,0,0,.45)';
+  g2.beginPath(); g2.ellipse(x, y + ry * .5, rx * 1.05, ry * .95, 0, 0, Math.PI * 2); g2.fill();
+  const body = g2.createRadialGradient(x - rx * .3, y - ry * .6, rx * .1, x, y, rx * 1.1);
+  if (miss) { body.addColorStop(0, '#6a6468'); body.addColorStop(1, '#2a2629'); }
+  else if (star) { body.addColorStop(0, '#ffffff'); body.addColorStop(.6, '#f4ecd2'); body.addColorStop(1, '#c9a75a'); }
+  else { body.addColorStop(0, LIGHT[lane]); body.addColorStop(.55, COLORS[lane]); body.addColorStop(1, DARK[lane]); }
+  g2.fillStyle = body;
+  g2.beginPath(); g2.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); g2.fill();
+  g2.strokeStyle = miss ? '#4a4447' : star ? COLORS[lane] : 'rgba(255,255,255,.75)';
+  g2.lineWidth = Math.max(1.5, (star ? 4 : 2.5) * s);
+  g2.beginPath(); g2.ellipse(x, y, rx * (star ? .82 : .96), ry * (star ? .82 : .96), 0, 0, Math.PI * 2); g2.stroke();
+  g2.fillStyle = 'rgba(255,255,255,.6)';
+  g2.beginPath(); g2.ellipse(x - rx * .1, y - ry * .38, rx * .5, ry * .22, 0, 0, Math.PI * 2); g2.fill();
+  if (star && !miss && !REDUCED) {                         // a twinkle on Boost-phrase notes
+    const k = (performance.now() / 300) % (Math.PI * 2), r = rx * .55;
+    g2.save(); g2.translate(x + rx * .55, y - ry * .7); g2.rotate(k); g2.fillStyle = 'rgba(255,255,255,.9)';
+    g2.beginPath();
+    for (let i = 0; i < 8; i++) { const rr = i % 2 ? r * .18 : r * .6, a = i * Math.PI / 4; g2.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+    g2.closePath(); g2.fill(); g2.restore();
+  }
+}
+
+function highway(p, t, vx, vw, e) {
+  const L = p.D.lanes, travel = p.D.travel, yHit = H * .8, yTop = H * .12, F = 3;
+  const wb = Math.min(vw * .6, L * 120), cx = vx + vw / 2, yv = (yTop * (1 + F) - yHit) / F;
+  const Sz = z => 1 / (1 + F * z), Y = z => yv + (yHit - yv) * Sz(z);
+  const X = (lane, z) => cx + (lane + .5 - L / 2) * (wb / L) * Sz(z);
+  const E = (edge, z) => cx + (edge - L / 2) * (wb / L) * Sz(z);
+  p.geo = {cx, wb, X, Y};
+  const zt = tt => (tt - t) / travel, z0 = -.18, now = performance.now();
+  const baseMult = Math.min(4, 1 + Math.floor(p.stats.combo / 10)), rail = p.surgeOn ? '#56d6c9' : MULT_COL[baseMult - 1];
+  g2.save();
+  if (p.shake > .02) { g2.translate((Math.random() - .5) * 12 * p.shake, (Math.random() - .5) * 8 * p.shake); p.shake *= .88; }
+
+  // surface, lane tints and moving fret lines
+  const quad = (e0, e1, za, zb) => { g2.beginPath(); g2.moveTo(E(e0, za), Y(za)); g2.lineTo(E(e1, za), Y(za)); g2.lineTo(E(e1, zb), Y(zb)); g2.lineTo(E(e0, zb), Y(zb)); g2.closePath(); };
+  quad(0, L, z0, 1);
+  const hw = g2.createLinearGradient(0, Y(1), 0, Y(z0));
+  hw.addColorStop(0, G.video ? 'rgba(12,10,14,.75)' : '#0c0a0e'); hw.addColorStop(1, p.surgeOn ? '#0f3a36' : '#221a26');
+  g2.fillStyle = hw; g2.fill();
+  for (let l = 0; l < L; l++) {
+    quad(l + .04, l + .96, z0, .14);
+    g2.fillStyle = hexA(COLORS[l], .07 + .25 * p.flash[l]); g2.fill();
+  }
+  const step = G.noBeats || G.video ? .5 : G.spb, beat0 = Math.ceil((t - .2 * travel) / step);
+  for (let b = beat0; ; b++) {
+    const z = zt(b * step);
+    if (z > 1) break;
+    if (z < z0) continue;
+    const bar = !G.noBeats && !G.video && (b - COUNT) % 4 === 0;
+    g2.strokeStyle = bar ? 'rgba(255,255,255,.32)' : 'rgba(255,255,255,.1)';
+    g2.lineWidth = (bar ? 3 : 1.5) * Sz(z);
+    g2.beginPath(); g2.moveTo(E(0, z), Y(z)); g2.lineTo(E(L, z), Y(z)); g2.stroke();
+  }
+  for (let k = 1; k < L; k++) {
+    g2.strokeStyle = 'rgba(255,255,255,.07)'; g2.lineWidth = 1.5;
+    g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
+  }
+  // rails glow in the multiplier's colour; flames at ×4; lightning during Boost
+  for (const k of [0, L]) {
+    g2.strokeStyle = hexA(rail, .22 + .3 * e); g2.lineWidth = 12;
+    g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
+    g2.strokeStyle = rail; g2.lineWidth = 4;
+    g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
+    if (p.surgeOn && !REDUCED) {
+      g2.strokeStyle = 'rgba(200,255,250,.85)'; g2.lineWidth = 2; g2.beginPath();
+      for (let z = 0; z <= 1.001; z += .1) { const j = (Math.random() - .5) * 14 * Sz(z); z ? g2.lineTo(E(k, z) + j, Y(z)) : g2.moveTo(E(k, z) + j, Y(z)); }
+      g2.stroke();
+    }
+  }
+  if (baseMult >= 4 && !REDUCED) {
+    p.flames ||= [];
+    for (let k = 0; k < 2; k++) { const edge = Math.random() < .5 ? 0 : L, z = Math.random() * .7; p.flames.push({x: E(edge, z), y: Y(z), vy: -1 - Math.random() * 2, life: 1, r: 3 + Math.random() * 4 * Sz(z)}); }
+  }
+  if (p.flames) {
+    g2.globalCompositeOperation = 'lighter';
+    for (const f of p.flames) { f.y += f.vy; f.life -= .04; if (f.life > 0) { g2.fillStyle = hexA(f.life > .5 ? '#ffd166' : '#ff7a3a', f.life * .7); g2.beginPath(); g2.arc(f.x, f.y, f.r * f.life, 0, Math.PI * 2); g2.fill(); } }
+    g2.globalCompositeOperation = 'source-over';
+    p.flames = p.flames.filter(f => f.life > 0).slice(-120);
+  }
+
+  // targets with a light column when hit
+  g2.font = '600 15px Figtree, sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle';
+  for (let l = 0; l < L; l++) {
+    const x = X(l, 0), y = Y(0), rx = wb / L * .38;
+    if (p.flash[l] > .02) {
+      g2.globalCompositeOperation = 'lighter';
+      const col = g2.createLinearGradient(0, y, 0, Y(.7));
+      col.addColorStop(0, hexA(COLORS[l], .45 * p.flash[l])); col.addColorStop(1, 'rgba(0,0,0,0)');
+      g2.fillStyle = col;
+      g2.beginPath(); g2.moveTo(X(l, 0) - rx, y); g2.lineTo(X(l, 0) + rx, y); g2.lineTo(X(l, .7) + rx * Sz(.7), Y(.7)); g2.lineTo(X(l, .7) - rx * Sz(.7), Y(.7)); g2.closePath(); g2.fill();
+      g2.globalCompositeOperation = 'source-over';
+      p.flash[l] *= .86;
+    }
+    if (p.pressed[l]) { g2.fillStyle = hexA(COLORS[l], .35); g2.beginPath(); g2.ellipse(x, y, rx * 1.35, rx * .7, 0, 0, Math.PI * 2); g2.fill(); }
+    const tg = g2.createRadialGradient(x, y - rx * .2, 2, x, y, rx);
+    if (p.pressed[l]) { tg.addColorStop(0, LIGHT[l]); tg.addColorStop(1, COLORS[l]); } else { tg.addColorStop(0, '#2a2330'); tg.addColorStop(1, '#100c13'); }
+    g2.fillStyle = tg; g2.strokeStyle = COLORS[l]; g2.lineWidth = 5;
+    g2.beginPath(); g2.ellipse(x, y, rx, rx * .5, 0, 0, Math.PI * 2); g2.fill(); g2.stroke();
+    g2.fillStyle = p.pressed[l] ? '#efe9e1' : '#a89f95';
+    g2.fillText(p.layout.letters[l], x, y + rx * .5 + 22);
+  }
+
+  // notes: holds first, then chord bars, then gems far to near
+  const gems = p.gems;
+  while (p.vis < gems.length && gems[p.vis].t + gems[p.vis].tail < t - .6) p.vis++;
+  let lastI = p.vis;
+  while (lastI < gems.length && zt(gems[lastI].t) <= 1) lastI++;
+  for (let k = p.vis; k < lastI; k++) {
+    const g = gems[k];
+    if (!g.tail || (g.hit && g.hit !== 'miss' && !g.holding && !g.dropped)) continue;
+    const zEnd = Math.min(1, zt(g.t + g.tail)), zHead = Math.max(z0, g.holding ? 0 : zt(g.t));
+    if (zEnd <= zHead) continue;
+    const dead = g.dropped || g.hit === 'miss', col = dead ? '#5a5458' : COLORS[g.lane];
+    for (const [wMul, alpha, c] of [[.3, .35, col], [.12, 1, col], [.05, g.holding ? .9 : 0, '#ffffff']]) {
+      if (!alpha) continue;
+      const w0 = wb / L * wMul * Sz(zHead), w1 = wb / L * wMul * Sz(zEnd), wob = g.holding && !REDUCED ? Math.sin(now / 28) * 2.5 : 0;
+      g2.globalAlpha = dead ? .5 : alpha * (g.holding ? 1 : .85); g2.fillStyle = c;
+      g2.beginPath();
+      g2.moveTo(X(g.lane, zHead) - w0 + wob, Y(zHead)); g2.lineTo(X(g.lane, zHead) + w0 + wob, Y(zHead));
+      g2.lineTo(X(g.lane, zEnd) + w1, Y(zEnd)); g2.lineTo(X(g.lane, zEnd) - w1, Y(zEnd)); g2.closePath(); g2.fill();
+    }
+    g2.globalAlpha = 1;
+    if (g.holding && !REDUCED && Math.random() < .35) spark(p, g.lane);
+  }
+  for (let k = p.vis; k < lastI; k++) {                // a bar joins the notes of a chord
+    const g = gems[k], nx = gems[k + 1];
+    if (!nx || Math.abs(nx.t - g.t) > .001 || (g.hit && g.hit !== 'miss')) continue;
+    let j = k + 1;
+    while (j + 1 < lastI && Math.abs(gems[j + 1].t - g.t) <= .001) j++;
+    const z = zt(g.t);
+    if (z < z0) continue;
+    g2.strokeStyle = 'rgba(255,255,255,.35)'; g2.lineWidth = 7 * Sz(z); g2.lineCap = 'round';
+    g2.beginPath(); g2.moveTo(X(g.lane, z), Y(z)); g2.lineTo(X(gems[j].lane, z), Y(z)); g2.stroke();
+    k = j;
+  }
+  for (let k = lastI - 1; k >= p.vis; k--) {
+    const g = gems[k], z = zt(g.t);
+    if (z < z0 || (g.hit && g.hit !== 'miss')) continue;
+    const rx = wb / L * .36 * Sz(z);
+    gem(X(g.lane, z), Y(z), rx, rx * .52, g.lane, g.surge !== null, g.hit === 'miss', Sz(z));
+  }
+
+  // hit effects
+  g2.globalCompositeOperation = 'lighter';
+  for (const s of p.sparks) {
+    s.x += s.vx; s.y += s.vy; s.vy += .32; s.life -= .04;
+    if (s.life <= 0) continue;
+    g2.globalAlpha = s.life; g2.strokeStyle = s.c; g2.lineWidth = s.w;
+    g2.beginPath(); g2.moveTo(s.x, s.y); g2.lineTo(s.x - s.vx * 2.2, s.y - s.vy * 2.2); g2.stroke();
+  }
+  g2.globalAlpha = 1; g2.globalCompositeOperation = 'source-over';
+  p.sparks = p.sparks.filter(s => s.life > 0);
+  for (const f of p.fx || []) {
+    const age = (now - f.t0) / 1000;
+    if (f.kind === 'ring' && age < .35) {
+      const k = age / .35, rx = wb / L * .38 * (1 + 1.3 * k);
+      g2.strokeStyle = hexA(COLORS[f.lane], 1 - k); g2.lineWidth = 5 * (1 - k) + 1;
+      g2.beginPath(); g2.ellipse(X(f.lane, 0), Y(0), rx, rx * .5, 0, 0, Math.PI * 2); g2.stroke();
+    } else if (f.kind === 'bad' && age < .3) {
+      const rx = wb / L * .4;
+      g2.strokeStyle = `rgba(229,72,77,${1 - age / .3})`; g2.lineWidth = 5;
+      g2.beginPath(); g2.ellipse(X(f.lane, 0), Y(0), rx, rx * .5, 0, 0, Math.PI * 2); g2.stroke();
+    } else if (f.kind === 'word' && age < .55) {
+      const k = age / .55, [txt, col] = JUDGE[f.grade];
+      g2.globalAlpha = 1 - k * k; g2.fillStyle = col;
+      g2.font = `800 ${Math.round(13 + 7 * (1 - k) ** 3 + Math.min(4, wb / 160))}px Figtree, sans-serif`;
+      g2.fillText(txt, X(f.lane, 0), Y(0) - 46 - 34 * k);
+      g2.globalAlpha = 1;
+    } else if (f.kind === 'boost' && age < 1.1) {
+      const k = age / 1.1;
+      g2.globalAlpha = 1 - k; g2.fillStyle = '#8fe8ff';
+      g2.font = `800 ${Math.round(Math.min(90, vw / 7) * (1 + .3 * (1 - k)))}px Figtree, sans-serif`;
+      g2.fillText('BOOST!', cx, H * .42);
+      g2.globalAlpha = 1;
+    }
+  }
+  if (p.fx) p.fx = p.fx.filter(f => now - f.t0 < 1200);
+  g2.restore();
+  playerHud(p, t, vx, vw, baseMult);
+}
+
+// Score, multiplier, streak and stars to the left of the highway; Boost and crowd meters to the right
+function playerHud(p, t, vx, vw, baseMult) {
+  const {cx, wb} = p.geo, left = Math.max(vx + 80, cx - wb / 2 - 22), right = Math.min(vx + vw - 96, cx + wb / 2 + 26), base = H * .78, st = p.stats;
+  const m = mult(p), ring = m >= (p.surgeOn ? 8 : 4) ? 1 : (st.combo % 10) / 10, mc = p.surgeOn ? '#56d6c9' : MULT_COL[baseMult - 1];
+  p.shown = (p.shown || 0) + (st.score - (p.shown || 0)) * .25;   // the score rolls up
+  if (G.players.length > 1) {
+    g2.fillStyle = '#efe9e1'; g2.font = '700 15px Figtree, sans-serif'; g2.textAlign = 'center';
+    g2.fillText(`Player ${p.k + 1} · ${p.inst.title} · ${p.D.label}`, cx, H * .07);
+  }
+  g2.textAlign = 'right'; g2.textBaseline = 'alphabetic';
+  g2.fillStyle = '#efe9e1'; g2.font = `800 ${Math.round(Math.min(36, vw / 20))}px Figtree, sans-serif`;
+  g2.fillText(Math.floor(p.shown).toLocaleString(), left, base - 124);
+  const mx = left - 36, my = base - 66;
+  g2.fillStyle = '#141113'; g2.beginPath(); g2.arc(mx, my, 31, 0, Math.PI * 2); g2.fill();
+  g2.strokeStyle = '#2a2427'; g2.lineWidth = 7; g2.beginPath(); g2.arc(mx, my, 36, 0, Math.PI * 2); g2.stroke();
+  g2.strokeStyle = mc; g2.beginPath(); g2.arc(mx, my, 36, -Math.PI / 2, -Math.PI / 2 + ring * Math.PI * 2); g2.stroke();
+  if (m > 1) { g2.strokeStyle = hexA(mc, .3); g2.lineWidth = 14; g2.beginPath(); g2.arc(mx, my, 40, 0, Math.PI * 2); g2.stroke(); }
+  g2.fillStyle = m > 1 ? mc : '#efe9e1'; g2.font = '800 24px Figtree, sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle';
+  g2.fillText('×' + m, mx, my);
+  g2.textAlign = 'right'; g2.textBaseline = 'alphabetic'; g2.font = '700 15px Figtree, sans-serif'; g2.fillStyle = mc;
+  if (st.combo >= 10) g2.fillText(`${st.combo} streak`, left, base - 10);
+  g2.fillStyle = '#d8b46c'; g2.font = '20px Figtree, sans-serif';
+  g2.fillText(starText(starCount(p)), left, base + 18);
+  // meters
+  const bh = Math.min(210, H * .3), by = base - bh;
+  [['Boost', p.surge, '#56d6c9', '#c9fff8'], ['Crowd', p.crowd, ...(p.crowd < .33 ? ['#e5484d', '#ff9a9e'] : p.crowd < .66 ? ['#f2c94c', '#fff0b3'] : ['#3fbf6f', '#b7f5cd'])]].forEach(([label, v, c0, c1], k) => {
+    const x = right + k * 46;
+    g2.fillStyle = '#211b22'; g2.beginPath(); g2.roundRect(x, by, 18, bh, 9); g2.fill();
+    const gr = g2.createLinearGradient(0, by + bh, 0, by); gr.addColorStop(0, c0); gr.addColorStop(1, c1);
+    g2.fillStyle = gr; g2.beginPath(); g2.roundRect(x, by + bh * (1 - v), 18, Math.max(0, bh * v), 9); g2.fill();
+    if (k === 0 && p.surge >= .5 && !p.surgeOn) {
+      g2.strokeStyle = `rgba(86,214,201,${.5 + .5 * Math.sin(performance.now() / 150)})`; g2.lineWidth = 3;
+      g2.beginPath(); g2.roundRect(x - 3, by - 3, 24, bh + 6, 11); g2.stroke();
+      g2.save(); g2.translate(x + 9, by - 14); g2.fillStyle = '#8fe8ff'; g2.font = '800 12px Figtree, sans-serif'; g2.textAlign = 'center'; g2.fillText(p.layout.surgeKey.toUpperCase(), 0, 0); g2.restore();
+    }
+    g2.save(); g2.translate(x + 9, base + 16); g2.fillStyle = '#a89f95'; g2.font = '12px Figtree, sans-serif'; g2.textAlign = 'center'; g2.fillText(label, 0, 0); g2.restore();
+  });
+  // count-in, notices, failed
+  g2.textAlign = 'center'; g2.textBaseline = 'middle';
+  if (!G.video && !G.noBeats && t < COUNT * G.spb && t > 0) {
+    const beat = t / G.spb, k = beat - Math.floor(beat);
+    g2.globalAlpha = 1 - k * .6; g2.fillStyle = '#ffd166';
+    g2.font = `800 ${Math.round(H * .14 * (1.3 - .3 * k))}px Figtree, sans-serif`;
+    g2.fillText(String(Math.min(COUNT, Math.floor(beat) + 1)), cx, H * .4);
+    g2.globalAlpha = 1;
+  }
+  if (p.note && performance.now() - p.note.t < 1800) {
+    const age = performance.now() - p.note.t, pop = Math.min(1, age / 140);
+    g2.globalAlpha = 1 - Math.max(0, (age - 1200) / 600);
+    g2.fillStyle = '#ffd166'; g2.font = `800 ${Math.round(Math.min(40, vw / 15) * (.7 + .3 * pop))}px Figtree, sans-serif`;
+    g2.fillText(p.note.text, cx, H * .2);
+    g2.globalAlpha = 1;
+  }
+  if (p.failed) {
+    g2.fillStyle = 'rgba(5,4,5,.65)'; g2.fillRect(cx - wb / 2, H * .1, wb, H * .8);
+    g2.fillStyle = '#e5484d'; g2.font = `800 ${Math.round(Math.min(52, vw / 11))}px Figtree, sans-serif`;
+    g2.fillText('FAILED', cx, H * .45);
+  }
+}
+const starCount = p => {
+  const r = p.stats.score / Math.max(1, p.base);
+  return r >= 2.8 ? 5 : r >= 2 ? 4 : r >= 1.2 ? 3 : r >= .6 ? 2 : 1;
+};
+const pctOf = p => Math.round((p.stats.perfect + p.stats.great + p.stats.good) / Math.max(1, p.gems.length) * 100);
+function topHud(t) {
+  const w = Math.max(0, Math.min(100, t / G.endT * 100)).toFixed(1) + '%';
+  if (w !== G.hudKey) { G.hudKey = w; $('h-prog').style.width = w; }
+}
+
+// ---------- Endings ----------
+function finish() {
+  if (G.record) { stopRun(); menu(); return; }
+  const s = G.video ? {title: G.v.title} : LIST[songIdx], ps = G.players;
+  const rows = ps.map(p => {
+    const st = p.stats, pct = pctOf(p), stars = p.failed ? 0 : starCount(p), score = Math.floor(st.score);
+    const key = G.video ? `${G.v.id}|video|${p.D.id}` : bestKey(songIdx, p.c), isBest = !p.failed && score > (best[key]?.score || 0);
+    if (isBest) { best[key] = {score, stars, pct}; save('rock-best2', best); }
+    return {p, st, pct, stars, score, isBest};
+  });
+  const solo = rows.length === 1, r0 = rows[0];
+  if (solo) {
+    $('r-head').textContent = r0.p.failed ? `Song failed at ${Math.round(r0.p.failedAt / G.endT * 100)}%` : r0.pct === 100 && r0.st.over === 0 ? 'Full combo!' : r0.pct >= 90 ? 'Great show!' : 'Song complete';
+  } else {
+    const w = rows.slice().sort((a, b) => b.score - a.score)[0];
+    $('r-head').textContent = rows[0].score === rows[1].score ? 'A tie!' : `Player ${w.p.k + 1} wins!`;
+  }
+  $('r-song').textContent = `${s.title}${solo ? ` · ${r0.p.D.label}${G.video ? '' : ' · ' + r0.p.inst.title}` : ''}`;
+  $('r-players').innerHTML = rows.map(r => `<div class="r-card">
+      ${solo ? '' : `<h4>Player ${r.p.k + 1}</h4><p class="r-sub">${r.p.inst.title} · ${r.p.D.label}</p>`}
+      <p class="r-stars">${r.p.failed ? 'Failed' : [...starText(r.stars)].map((c, i) => `<span style="animation-delay:${.25 + i * .18}s">${c}</span>`).join('')}</p>
+      <p class="r-score">${r.score.toLocaleString()}${r.isBest ? ' · new best' : ''}</p>
+      <ul>${[['Notes hit', r.pct + '%'], ['Best streak', r.st.max], ['Perfect', r.st.perfect], ['Great', r.st.great], ['Good', r.st.good], ['Missed', r.st.miss], ['Extra presses', r.st.over], ['Boosts', r.st.surges]]
+        .map(([k, v]) => `<li>${k} <b>${v}</b></li>`).join('')}</ul></div>`).join('');
+  if (mode === 'online' && room) {
+    presence({st: 'done', score: r0.score, pct: r0.pct, stars: r0.stars});
+    renderBoard($('r-board'));
+  }
+  $('r-board').hidden = !(mode === 'online' && room);
+  stopRun();
+  view('g-result');
+  if (rows.some(r => r.stars >= 4 || (r.pct === 100 && r.st.over === 0 && !r.p.failed))) confetti();
+}
+
+// A short burst of confetti over the results
+function confetti() {
+  if (REDUCED) return;
+  const c = $('r-confetti'), g = c.getContext('2d'), w = c.width = c.clientWidth, h = c.height = c.clientHeight;
+  const bits = Array.from({length: 160}, () => ({x: Math.random() * w, y: -20 - Math.random() * h * .5, vx: (Math.random() - .5) * 3, vy: 2 + Math.random() * 4,
+    r: Math.random() * 6, s: 4 + Math.random() * 6, c: COLORS[Math.floor(Math.random() * 5)]}));
+  const t0 = performance.now();
+  const tick = () => {
+    const age = performance.now() - t0;
+    g.clearRect(0, 0, w, h);
+    for (const b of bits) {
+      b.x += b.vx; b.y += b.vy; b.r += .1;
+      g.save(); g.translate(b.x, b.y); g.rotate(b.r); g.fillStyle = b.c; g.globalAlpha = Math.max(0, 1 - age / 4000);
+      g.fillRect(-b.s / 2, -b.s / 4, b.s, b.s / 2); g.restore();
+    }
+    if (age < 4000 && !$('g-result').hidden) requestAnimationFrame(tick); else g.clearRect(0, 0, w, h);
+  };
+  requestAnimationFrame(tick);
+}
+
+// ---------- Video play-along (YouTube): you record the notes to the clip, then play them ----------
+// YouTube only plays inside the local version (claude.ai artifacts can't embed other sites).
+// The clip sits beside the highway, never under it, as YouTube's embed rules ask.
+const videos = load('rock-videos', []);
+let vIdx = 0, ytLoading = null;
+const saveVideos = () => save('rock-videos', videos);
+const vmsg = text => { $('v-msg').textContent = text; };
+function loadYT() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (ytLoading) return ytLoading;
+  ytLoading = new Promise((res, rej) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => { if (prev) prev(); res(); };
+    const sc = document.createElement('script');
+    sc.src = 'https://www.youtube.com/iframe_api';
+    sc.onerror = () => { ytLoading = null; rej(new Error('blocked')); };
+    document.head.append(sc);
+    setTimeout(() => { if (!(window.YT && window.YT.Player)) { ytLoading = null; rej(new Error('timeout')); } }, 15000);
+  });
+  return ytLoading;
+}
+const NO_YT = 'YouTube can’t load here. Video mode works in the local version: open “abrir-local.bat” in the studio folder.';
+const parseYT = url => {
+  const id = (url.match(/(?:[?&]v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})/) || [])[1] || (/^[A-Za-z0-9_-]{11}$/.test(url) ? url : null);
+  const list = (url.match(/[?&]list=([A-Za-z0-9_-]+)/) || [])[1] || null;
+  return {id, list};
+};
+// A hidden player reads the playlist's videos and their titles
+function readPlaylist(list, first) {
+  return new Promise(res => {
+    const host = document.createElement('div'), inner = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-10000px;top:0;width:320px;height:180px';
+    host.append(inner); document.body.append(host);
+    let done = false, pl = null;
+    const end = out => { if (done) return; done = true; try { pl.destroy(); } catch {} host.remove(); res(out); };
+    const titles = async ids => {
+      const out = [];
+      for (const vid of ids.slice(0, 50)) {
+        pl.cueVideoById(vid);
+        let title = '';
+        for (let k = 0; k < 15 && !title; k++) { await new Promise(r => setTimeout(r, 150)); const d = pl.getVideoData && pl.getVideoData(); if (d && d.video_id === vid) title = d.title || ''; }
+        out.push({vid, title});
+      }
+      end(out);
+    };
+    pl = new YT.Player(inner, {width: '320', height: '180', videoId: first || undefined, playerVars: {listType: 'playlist', list},
+      events: {
+        onReady: () => {
+          let n = 0;
+          const poll = setInterval(() => {
+            const ids = pl.getPlaylist && pl.getPlaylist();
+            if ((ids && ids.length) || ++n > 30) { clearInterval(poll); ids && ids.length ? titles(ids) : end(null); }
+          }, 200);
+        },
+        onError: () => end(null)
+      }});
+    setTimeout(() => end(null), 60000);
+  });
+}
+$('v-add').addEventListener('click', async () => {
+  const {id, list} = parseYT($('v-url').value.trim());
+  if (!id && !list) { vmsg('That doesn’t look like a YouTube link.'); return; }
+  vmsg('Reading YouTube…');
+  try { await loadYT(); } catch { vmsg(NO_YT); return; }
+  let found = id ? [{vid: id, title: ''}] : [];
+  if (list) { vmsg('Reading the playlist and its titles…'); found = (await readPlaylist(list, id)) || found; }
+  let added = 0;
+  for (const f of found) {
+    if (videos.some(v => v.vid === f.vid)) continue;
+    videos.push({id: 'v-' + f.vid, vid: f.vid, title: (f.title || `Video ${videos.length + 1}`).slice(0, 80), chart: null, offset: 0});
+    added++;
+  }
+  saveVideos();
+  vmsg(added ? `Added ${added} video${added > 1 ? 's' : ''}. Pick one and record its notes.` : 'Those videos are already in your list.');
+  detail(); loadWatch();
+});
+$('v-list').addEventListener('click', e => { const b = e.target.closest('.song'); if (b) { vIdx = +b.dataset.v; detail(); loadWatch(); } });
+$('v-record').addEventListener('click', () => playVideo(true));
+$('v-remove').addEventListener('click', () => { if (!videos[vIdx]) return; videos.splice(vIdx, 1); vIdx = 0; saveVideos(); detail(); loadWatch(); });
+$('v-offset').addEventListener('input', e => {
+  const v = videos[vIdx];
+  if (!v) return;
+  v.offset = +e.target.value; $('v-off').textContent = `${Math.round(v.offset * 1000)} ms`; saveVideos();
+});
+
+function detailVideo() {
+  const v = videos[vIdx];
+  const ul = $('v-list');
+  ul.innerHTML = '';
+  videos.forEach((x, i) => {                         // titles come from YouTube: text only
+    const li = document.createElement('li'), b = document.createElement('button'), t = document.createElement('b'), sp = document.createElement('span'), em = document.createElement('em');
+    b.className = 'song'; b.dataset.v = i; b.setAttribute('aria-current', i === vIdx);
+    t.textContent = x.title;
+    sp.textContent = x.chart ? `${x.chart.length} notes recorded` : 'No notes yet';
+    const bk = best[`${x.id}|video|${DIFFS[cfg[0].diff].id}`];
+    em.textContent = bk ? starText(bk.stars) : '';
+    b.append(t, sp, em); li.append(b); ul.append(li);
+  });
+  $('d-title').textContent = v ? v.title : 'Play along with a video';
+  $('d-band').textContent = v ? 'YouTube video' : '';
+  $('d-meta').textContent = v ? (v.chart ? `${v.chart.length} notes recorded${v.dur ? ' · ' + fmt(v.dur) : ''}` : 'Record the notes first: play the clip and press the keys in time with it.') : 'Paste a YouTube video or playlist link, then add it.';
+  $('d-diffs').innerHTML = DIFFS.map((D, d) => {
+    const b = v && best[`${v.id}|video|${D.id}`], n = v && v.chart ? videoChart(v, d).length : 0, r = v && v.dur ? Math.max(1, Math.min(5, Math.round(n / v.dur / 1.1))) : 1;
+    return `<button role="radio" data-d="${d}" aria-checked="${d === cfg[0].diff}"><b>${D.label}</b><span class="dots">${'●'.repeat(r)}${'○'.repeat(5 - r)}</span><span>${b ? starText(b.stars) + ' · ' + b.score.toLocaleString() : 'Not played'}</span></button>`;
+  }).join('');
+  $('v-record').disabled = !v;
+  $('v-record').textContent = v && v.chart ? 'Record the notes again' : 'Record the notes';
+  $('v-remove').hidden = !v;
+  $('v-offset').value = v ? v.offset : 0;
+  $('v-off').textContent = `${Math.round((v ? v.offset : 0) * 1000)} ms`;
+  $('d-play').textContent = 'Play';
+  $('d-keys').textContent = 'Recording uses all five lanes, D F J K L: hold a key for a long note. Easier levels are made from your recording.';
+  if (window.claude && !window.YT) vmsg(NO_YT);
+}
+
+// The recorded notes, thinned for easier levels (fewer notes, fewer lanes, no chords below Hard)
+function videoChart(v, d) {
+  const D = DIFFS[d], gap = [.5, .3, .16, 0][d], map = D.lanes === 5 ? [0, 1, 2, 3, 4] : D.lanes === 4 ? [0, 1, 2, 3, 3] : [0, 0, 1, 2, 2];
+  const out = [], seen = {};
+  let lastT = -9;
+  for (const n of v.chart) {
+    const chord = Math.abs(n.t - lastT) < .03;
+    if (chord ? d < 2 : n.t - lastT < gap) continue;
+    const lane = map[n.lane], key = lane + ':' + Math.round(n.t * 50);
+    if (seen[key]) continue;
+    seen[key] = 1;
+    out.push({t: n.t, lane, tail: n.d || 0, surge: null, hit: null});
+    if (!chord) lastT = n.t;
+  }
+  out.sort((a, b) => a.t - b.t || a.lane - b.lane);
+  const next = {};
+  for (let k = out.length - 1; k >= 0; k--) {        // a hold never runs into the next note in its lane
+    const g = out[k];
+    if (next[g.lane] !== undefined && g.t + g.tail > next[g.lane] - .1) g.tail = Math.max(0, next[g.lane] - .1 - g.t);
+    if (g.tail < .3) g.tail = 0;
+    g.tailBeats = g.tail * 2;
+    next[g.lane] = g.t;
+  }
+  out.forEach((g, i) => { const k = Math.floor(i / 8); g.surge = k % 5 === 2 ? k : null; });   // every fifth run of eight is a Surge phrase
+  return out;
+}
+
+// The clip's own clock, smoothed between YouTube's coarse time reports
+const vclock = {t: 0, perf: 0, playing: false, last: -1};
+function pollVideo() {
+  const yt = G.yt;
+  if (!yt || !yt.getCurrentTime) return;
+  const now = performance.now(), s = yt.getCurrentTime() || 0, playing = yt.getPlayerState && yt.getPlayerState() === 1;
+  if (!playing || !vclock.playing) { vclock.t = s; vclock.perf = now; vclock.playing = playing; vclock.last = s; return; }
+  if (s !== vclock.last) {
+    const err = s - (vclock.t + (now - vclock.perf) / 1000);
+    if (Math.abs(err) > .25) { vclock.t = s; vclock.perf = now; } else vclock.t += err * .1;
+    vclock.last = s;
+  }
+}
+const videoNow = perf => (vclock.playing ? vclock.t + (perf - vclock.perf) / 1000 : vclock.t);
+
+async function playVideo(record) {
+  const v = videos[vIdx];
+  if (!v || (!record && !v.chart)) return;
+  stopRun();
+  try { await loadYT(); } catch { vmsg(NO_YT); return; }
+  const D = record ? DIFFS[3] : DIFFS[cfg[0].diff], gems = record ? [] : videoChart(v, cfg[0].diff);
+  const byLane = Array.from({length: D.lanes}, () => []);
+  gems.forEach(g => byLane[g.lane].push(g));
+  const phrases = {};
+  for (const g of gems) if (g.surge !== null) (phrases[g.surge] ||= {total: 0, hit: 0, broken: false}).total++;
+  const p = {
+    k: 0, c: {...cfg[0]}, inst: {title: 'Video'}, part: 'video', D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases,
+    layout: LAYOUTS.solo[0], bus: null, stem: [], base: gems.reduce((a, g) => a + 50 + g.tailBeats * 25, 0),
+    holding: Array(5).fill(null), pressed: Array(5).fill(false), flash: Array(5).fill(0), sparks: [],
+    stats: {score: 0, combo: 0, max: 0, perfect: 0, great: 0, good: 0, miss: 0, over: 0, surges: 0},
+    crowd: .6, surge: 0, surgeOn: false, muted: false, failed: false, note: null, geo: null
+  };
+  Object.assign(vclock, {t: 0, perf: performance.now(), playing: false, last: -1});
+  view('g-play');
+  $('g-play').classList.add('with-video');
+  $('g-board').hidden = true; $('g-pause').hidden = true;
+  $('g-title').textContent = record ? `Recording · ${v.title}` : `${v.title} · ${D.label}`;
+  $('h-song').textContent = record ? 'Press D F J K L in time with the music; hold for long notes. P pauses; Song list stops and saves.' : v.title;
+  $('g-video').innerHTML = '<div id="g-video-inner"></div>';
+  G = {video: true, record, v, players: [p], spb: .5, endT: 1e9, ended: false, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
+       time: perf => videoNow(perf) - (record ? 0 : v.offset), rec: [], recOpen: {}};
+  if (record) notice(p, 'Recording');
+  const run = G;
+  run.yt = new YT.Player('g-video-inner', {
+    width: '100%', height: '100%', videoId: v.vid,
+    playerVars: {autoplay: 1, controls: 1, rel: 0, playsinline: 1, disablekb: 1, fs: 0, iv_load_policy: 3},
+    events: {
+      onReady: e => {
+        if (G !== run) return;
+        const d = e.target.getDuration();
+        if (d) { run.endT = d + .5; v.dur = d; }
+        const title = e.target.getVideoData && e.target.getVideoData().title;
+        if (title) { v.title = title.slice(0, 80); saveVideos(); }
+        e.target.setVolume(100);
+        e.target.playVideo();
+      },
+      onStateChange: e => { if (G === run && e.data === 0) run.ended = true; },
+      onError: () => {
+        if (G !== run) return;
+        stopRun(); menu();
+        vmsg('This video can’t be played here: its owner doesn’t allow playing it on other sites. Try another upload of the song.');
+      }
+    }});
+  resize();
+  requestAnimationFrame(frame);
+}
+function saveRecording() {
+  const g = G;
+  if (!g || !g.record || g.saved) return;
+  g.saved = true;
+  const notes = g.rec.map(n => ({t: +n.t.toFixed(3), lane: n.lane, d: n.d >= .35 ? +n.d.toFixed(3) : 0})).sort((a, b) => a.t - b.t);
+  if (notes.length >= 4) { g.v.chart = notes; saveVideos(); vmsg(`Saved ${notes.length} notes for “${g.v.title}”. Pick a level and press Play.`); }
+  else vmsg('Too few notes were recorded, so nothing was saved.');
+}
+
+// ---------- Online versus (shared artifact only: the `room` capability) ----------
+let roomApi = null, room = null, roomPeers = [], lastStart = null;
+let nick = load('rock-nick', '') || 'Player ' + Math.floor(Math.random() * 900 + 100);
+$('o-nick').value = nick;
+const roomReady = window.claude && window.claude.use ? window.claude.use('room') : Promise.resolve(null);
+roomReady.then(r => { roomApi = r; onlineStatus(); }, () => onlineStatus());
+function onlineStatus(text) {
+  $('o-status').textContent = text || (room ? `In room ${room.name.replace(/^rock-/, '')}. Pick a song and start it for everyone.`
+    : roomApi ? 'Pick a nickname and a room code, then join. Friends who open this page and join the same code play against you.'
+    : 'Online play works when this page is opened as a shared Claude artifact. Use 2 players here instead.');
+  $('o-join').textContent = room ? 'Leave room' : 'Join room';
+  $('o-join').disabled = !roomApi;
+}
+function connectRoom() { onlineStatus(); }
+function presence(patch) {
+  if (!room) return;
+  room.presence({nick: nick.slice(0, 24), ...patch}).catch(() => {});
+}
+$('o-nick').addEventListener('change', e => { nick = e.target.value.trim().slice(0, 24) || nick; save('rock-nick', nick); presence({}); });
+$('o-join').addEventListener('click', async () => {
+  if (!roomApi) return;
+  if (room) { await room.leave().catch(() => {}); room = null; roomPeers = []; renderPeers(); onlineStatus(); detail(); return; }
+  const code = $('o-code').value.trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+  if (!code) { onlineStatus('Type a room code first (letters and numbers).'); return; }
+  onlineStatus('Joining…');
+  try {
+    room = await roomApi.join('rock-' + code);
+    room.onPeers(ch => { roomPeers = ch.peers; renderPeers(); checkStart(); if (G) renderBoard(); }, () => { room = null; onlineStatus('The room closed. Join again.'); });
+    presence({st: 'lobby', inst: S.byId(cfg[0].inst).title, diff: DIFFS[cfg[0].diff].label});
+    onlineStatus(); detail();
+  } catch {
+    room = null; onlineStatus('Could not join the room right now. Try again in a moment.');
+  }
+});
+// Everyone in a room sees each player's presence: nickname, state, live score
+const peerName = p => (typeof p.presence.nick === 'string' && p.presence.nick.trim() ? p.presence.nick.slice(0, 24) : 'Player');
+function renderPeers() {
+  const ul = $('o-peers');
+  ul.innerHTML = '';
+  for (const p of roomPeers) {
+    const li = document.createElement('li'), pr = p.presence;
+    li.textContent = `${peerName(p)}${p.isMe ? ' (you)' : ''} · ${pr.st === 'play' ? 'playing' : pr.st === 'done' ? 'finished' : 'in the lobby'}${typeof pr.inst === 'string' ? ' · ' + pr.inst.slice(0, 24) : ''}`;
+    ul.append(li);
+  }
+}
+function renderBoard(el = $('g-board')) {
+  const rows = roomPeers.filter(p => G ? p.presence.run === G.runId : p.presence.run === lastStart)
+    .map(p => ({name: peerName(p), me: p.isMe, score: Number(p.presence.score) || 0, pct: Number(p.presence.pct) || 0, st: p.presence.st}))
+    .sort((a, b) => b.score - a.score);
+  el.innerHTML = '';
+  const h = document.createElement('h4'); h.textContent = 'Room'; el.append(h);
+  rows.forEach((r, i) => {
+    const d = document.createElement('div');
+    d.className = r.me ? 'me' : '';
+    d.textContent = `${i + 1}. ${r.name}${r.me ? ' (you)' : ''} — ${r.score.toLocaleString()} · ${r.pct}%${r.st === 'failed' ? ' · failed' : ''}`;
+    el.append(d);
+  });
+}
+// Starting a song for everyone: the starter publishes a start time; each page starts itself then
+function startPressed() {
+  if (mode === 'video') { playVideo(false); return; }
+  if (mode !== 'online' || !room) { play(); return; }
+  const s = LIST[songIdx];
+  if (s.imported) { onlineStatus('Imported songs live only in your browser, so they can’t be started for the room. Pick a built-in song.'); return; }
+  presence({start: {song: s.id, at: Date.now() + 5000, id: Math.random().toString(36).slice(2, 10)}});
+}
+function checkStart() {
+  if (G || $('game').hidden) return;
+  for (const p of roomPeers) {
+    const s = p.presence.start;
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || s.id === lastStart || typeof s.at !== 'number') continue;
+    const wait = s.at - Date.now(), idx = LIST.findIndex(x => x.id === s.song && !x.imported);
+    if (wait < -2000 || wait > 60000) continue;
+    lastStart = s.id;
+    if (idx < 0) { onlineStatus('Someone started a song this page doesn’t have.'); return; }
+    if (!needed().every(S.isLoaded)) { onlineStatus('A song started, but your instruments are still loading. Join the next one.'); return; }
+    songIdx = idx;
+    onlineStatus(`${peerName(p)} started ${LIST[idx].title}…`);
+    play(Math.max(.4, wait / 1000), s.id);
+    return;
+  }
+}
+}
