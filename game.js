@@ -26,7 +26,7 @@ const DIFFS = [
   {id: 'extreme', label: 'Extreme', lanes: 5, travel: 1.1, sus: .75}
 ];
 const COLORS = ['#56d6c9', '#ff7a8a', '#ffd166', '#8fa8ff', '#ff9f43'];
-const WIN = {perfect: .048, great: .09, good: .132};
+const WIN = {perfect: .0504, great: .0945, good: .1386};
 const CHORD_GRACE = .08;   // extra time for the other fingers of a chord once one of its notes is hit   // seconds either side of the line (20% wider than the first version, a bit friendlier)
 const COUNT = 4;                                      // count-in beats
 const DRUM_LANE = {kick: 0, snare: 1, hhc: 2, hho: 2, tom1: 3, tom2: 3, tom3: 3, crash: 4, ride: 4};
@@ -1308,7 +1308,7 @@ const JUDGE = {perfect: ['PERFECT', '#ffd166'], great: ['GREAT', '#efe9e1'], goo
 const hexA = (h, a) => `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})`;
 function spark(p, lane, big) {
   if (!p.geo) return;
-  const x = p.geo.X(lane, 0), y = p.geo.Y(0), n = REDUCED ? 4 : big ? 26 : 16;
+  const x = p.geo.X(lane, 0), y = p.geo.Y(0), n = REDUCED ? 4 : big ? 13 : 8;
   for (let k = 0; k < n; k++) {
     const a = -Math.PI * (.1 + .8 * Math.random()), sp = 2 + Math.random() * (big ? 8 : 6);
     p.sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 1.2, life: 1, c: k % 3 ? COLORS[lane] : '#fff3c4', w: 1.5 + Math.random() * 2});
@@ -1437,7 +1437,7 @@ function stage(t, e, boost) {
   for (const [row, col, size, base] of [[1, '#140d15', .8, H - 30], [0, '#070507', 1, H - 4]]) {
     g2.fillStyle = col;
     for (let i = 0, x = row * 17; x < W + 30; i++, x += 34 * size) {
-      const jump = REDUCED ? 0 : Math.max(0, Math.sin(t * (6 + (i % 3)) + i * 1.7)) * (2 + 16 * hype * (.4 + e)), y = base - jump, r = (10 + (i % 3) * 2) * size;
+      const jump = REDUCED ? 0 : Math.max(0, Math.sin(t * (6 + (i % 3)) + i * 1.7)) * (0.25 * (2 + 16 * hype * (.4 + e))), y = base - jump, r = (10 + (i % 3) * 2) * size;
       g2.beginPath(); g2.arc(x, y - r * 2.4, r, 0, Math.PI * 2); g2.fill();
       g2.beginPath(); g2.ellipse(x, y, r * 1.7, r * 1.6, 0, Math.PI, 0); g2.fill();
       if (hype > .35 && i % 3 === row) {                  // hands up
@@ -1484,7 +1484,7 @@ function gem(x, y, rx, ry, lane, star, miss, s) {
 }
 
 function highway(p, t, vx, vw, e) {
-  const L = p.D.lanes, travel = p.D.travel, yHit = H * .82, yTop = H * .07, F = 3;
+  const L = p.D.lanes, slow = Number($('d-speed')?.value) || 0, travel = p.D.travel / (1 - slow), yHit = H * .82, yTop = H * .07, F = 3;
   const wb = Math.min(vw * .62, L * 150, H * 1.05), cx = vx + vw / 2, yv = (yTop * (1 + F) - yHit) / F;
   const Sz = z => 1 / (1 + F * z), Y = z => yv + (yHit - yv) * Sz(z);
   const X = (lane, z) => cx + (lane + .5 - L / 2) * (wb / L) * Sz(z);
@@ -1493,7 +1493,7 @@ function highway(p, t, vx, vw, e) {
   const zt = tt => (tt - t) / travel, z0 = -.18, now = performance.now();
   const baseMult = Math.min(4, 1 + Math.floor(p.stats.combo / 10)), rail = p.surgeOn ? '#56d6c9' : MULT_COL[baseMult - 1];
   g2.save();
-  if (p.shake > .02) { g2.translate((Math.random() - .5) * 12 * p.shake, (Math.random() - .5) * 8 * p.shake); p.shake *= .88; }
+  if (p.shake > .02) { g2.translate((Math.random() - .5) * 3 * p.shake, (Math.random() - .5) * 2 * p.shake); p.shake *= .88; }
 
   // surface, lane tints and moving fret lines
   const quad = (e0, e1, za, zb) => { g2.beginPath(); g2.moveTo(E(e0, za), Y(za)); g2.lineTo(E(e1, za), Y(za)); g2.lineTo(E(e1, zb), Y(zb)); g2.lineTo(E(e0, zb), Y(zb)); g2.closePath(); };
@@ -1604,7 +1604,7 @@ function highway(p, t, vx, vw, e) {
     const dead = g.dropped || g.hit === 'miss', col = dead ? '#5a5458' : COLORS[g.lane];
     for (const [wMul, alpha, c] of [[.3, .35, col], [.12, 1, col], [.05, g.holding ? .9 : 0, '#ffffff']]) {
       if (!alpha) continue;
-      const w0 = wb / L * wMul * Sz(zHead), w1 = wb / L * wMul * Sz(zEnd), wob = g.holding && !REDUCED ? Math.sin(now / 28) * 2.5 : 0;
+      const w0 = wb / L * wMul * Sz(zHead), w1 = wb / L * wMul * Sz(zEnd), wob = g.holding && !REDUCED ? Math.sin(now / 28) * .625 : 0;
       g2.globalAlpha = dead ? .5 : alpha * (g.holding ? 1 : .85); g2.fillStyle = c;
       g2.beginPath();
       g2.moveTo(X(g.lane, zHead) - w0 + wob, Y(zHead)); g2.lineTo(X(g.lane, zHead) + w0 + wob, Y(zHead));
@@ -1644,8 +1644,8 @@ function highway(p, t, vx, vw, e) {
   for (const f of p.fx || []) {
     const age = (now - f.t0) / 1000;
     if (f.kind === 'ring' && age < .35) {
-      const k = age / .35, rx = wb / L * .38 * (1 + 1.3 * k);
-      g2.strokeStyle = hexA(COLORS[f.lane], 1 - k); g2.lineWidth = 5 * (1 - k) + 1;
+      const k = age / .35, rx = wb / L * .38 * (1 + .65 * k);
+      g2.strokeStyle = hexA(COLORS[f.lane], 1 - k); g2.lineWidth = 2.5 * (1 - k) + .5;
       g2.beginPath(); g2.ellipse(X(f.lane, 0), Y(0), rx, rx * .5, 0, 0, Math.PI * 2); g2.stroke();
     } else if (f.kind === 'bad' && age < .3) {
       const rx = wb / L * .4;
