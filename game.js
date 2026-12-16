@@ -10,6 +10,8 @@
   - Multiplayer: two players on one keyboard (split screen), or online versus
     for up to 4 in a room with a code, with a live scoreboard (direct browser-to-
     browser connections; inside a shared Claude artifact, Claude's `room`).
+    Versus or co-op (one band score, one shared crowd meter) for both.
+  - Solos (chart solo markers, built-in solo sections) show the % hit beside the highway.
 
   Timing: the band and every player's part are scheduled on the audio clock; a hit
   is judged on the key event's own timestamp mapped to that clock (as heard), so
@@ -248,11 +250,12 @@ function chParseChart(text) {
     }
     return s;
   };
-  const parts = {}, sp = {};
+  const parts = {}, sp = {}, solo = {};
   for (const name in sec) {
     const m = name.match(/^(Easy|Medium|Hard|Expert)(Single|DoubleBass|Drums|DoubleRhythm|Keyboard)$/);
     if (!m) continue;
-    const part = CH_SECTION[m[2]], diff = CH_DIFF[m[1]], drums = part === 'drums', out = [];
+    const part = CH_SECTION[m[2]], diff = CH_DIFF[m[1]], drums = part === 'drums', out = [], spans = [];
+    let open = null;
     for (const [t, v] of sec[name]) {
       const f = v.split(/\s+/);
       if (f[0] === 'N') {
@@ -262,28 +265,32 @@ function chParseChart(text) {
         const t0 = toSec(+t);
         out.push({t: t0, lane, tail: !drums && len ? toSec(+t + len) - t0 : 0});
       } else if (f[0] === 'S' && f[1] === '2') (sp[part] ||= []).push([toSec(+t), toSec(+t + (+f[2] || 0))]);
+      else if (f[0] === 'E' && f[1] === 'solo') open = toSec(+t);
+      else if (f[0] === 'E' && f[1] === 'soloend' && open !== null) { spans.push([open, toSec(+t)]); open = null; }
     }
     if (out.length) (parts[part] ||= {})[diff] = out;
+    if (spans.length > (solo[part] || []).length) solo[part] = spans;   // solos are usually marked on Expert only
   }
   const sigs = (sec.SyncTrack || []).map(([t, v]) => { const f = v.split(/\s+/); return f[0] === 'TS' ? {tick: +t, n: Math.max(1, Math.round(+f[1] * 4 / 2 ** (+f[2] || 2)))} : null; })
     .filter(Boolean).sort((a, b) => a.tick - b.tick);
-  return {name: meta.Name, artist: meta.Artist, offset: +meta.Offset || 0, parts, sp, beats: beatGrid(toSec, res, sigs, lastNote(parts) + 4)};
+  return {name: meta.Name, artist: meta.Artist, offset: +meta.Offset || 0, parts, sp, solo, beats: beatGrid(toSec, res, sigs, lastNote(parts) + 4)};
 }
 function chParseMid(buf) {
-  const mid = parseMidi(buf), parts = {}, sp = {};
+  const mid = parseMidi(buf), parts = {}, sp = {}, solo = {};
   for (const tr of mid.tracks) {
     const part = MID_TRACK[tr.name.toUpperCase().trim()];
     if (!part) continue;
     for (const n of tr.notes) {
       const t0 = mid.sec(n.t0), len = mid.sec(n.t1) - t0;
       if (n.m === 116) { (sp[part] ||= []).push([t0, t0 + len]); continue; }
+      if (n.m === 103) { (solo[part] ||= []).push([t0, t0 + len]); continue; }
       for (const [diff, base] of [[0, 60], [1, 72], [2, 84], [3, 96]]) {
         const lane = n.m - base;
         if (lane >= 0 && lane <= 4) ((parts[part] ||= {})[diff] ||= []).push({t: t0, lane, tail: part === 'drums' ? 0 : len});
       }
     }
   }
-  return {parts, sp, offset: 0, beats: beatGrid(mid.sec, mid.div, mid.sigs, lastNote(parts) + 4)};
+  return {parts, sp, solo, offset: 0, beats: beatGrid(mid.sec, mid.div, mid.sigs, lastNote(parts) + 4)};
 }
 const parseIni = text => {
   const o = {};
@@ -309,7 +316,7 @@ function deriveLevel(src, d) {
 function chBuild(data, ini) {
   const offset = (data.offset || 0) + (+ini.delay || 0) / 1000, parts = {};
   for (const part in data.parts) {
-    const spans = data.sp[part] || [];
+    const spans = data.sp[part] || [], solos = (data.solo || {})[part] || [];
     for (const d in data.parts[part]) {
       const lanes = DIFFS[d].lanes, seen = {};
       const gems = data.parts[part][d].map(n => ({t: n.t + offset, lane: Math.min(lanes - 1, n.lane), tail: n.tail >= .25 ? n.tail : 0}))
@@ -319,6 +326,8 @@ function chBuild(data, ini) {
         g.tailBeats = g.tail * 2;
         const k = spans.findIndex(([a, b]) => g.t - offset >= a - .01 && g.t - offset <= b + .01);
         g.surge = k >= 0 ? k : null;
+        const j = solos.findIndex(([a, b]) => g.t - offset >= a - .01 && g.t - offset <= b + .01);
+        g.solo = j >= 0 ? j : null;
       });
       (parts[part] ||= {})[d] = gems;
     }
@@ -606,7 +615,7 @@ function playCH(delay = 1.5, runId = null) {
   const norm = total > 1e-7 ? Math.min(2.5, Math.max(.6, Math.sqrt(10 ** -1.08 / total))) : 1;
   for (const p of ps) p.lvl.gain.value = norm * p.trim;
   back.gain.value = norm * MIX.beat / 100;
-  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
+  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, coop: coopOn(), band: .6, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
        time: perf => smoothNow(perf) - T0 - (s.offset || 0)};
   $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
@@ -710,9 +719,11 @@ function chart(i, d, inst, part) {
   }
   const count = {};
   for (const g of out) { const k = Math.floor(g.beat / 16); if (keys.has(k)) count[k] = (count[k] || 0) + 1; }
+  const solos = a.sections.filter(sec => sec.type === 'S');
   for (const g of out) {
-    const k = Math.floor(g.beat / 16);
+    const k = Math.floor(g.beat / 16), j = solos.findIndex(sec => g.beat >= sec.start && g.beat < sec.start + sec.bars * 4);
     g.surge = keys.has(k) && count[k] >= 3 ? k : null;
+    g.solo = j >= 0 ? j : null;
     g.tail = (g.tailBeats || 0) * spb;
     g.hit = null;
   }
@@ -878,6 +889,7 @@ function detail() {
   $('p2-inst').parentElement.hidden = !!s.ch;
   $('p2-diff').value = cfg[1].diff;
   $('g-online').hidden = mode !== 'online';
+  $('d-team-label').hidden = !(mode === 'duo' || mode === 'online');
   const names = set => set.lanes.map(keyName).join(' ');
   $('d-keys').textContent = mode === 'duo'
     ? `Player 1: ${names(BINDS.p1)}, boost ${keyName(BINDS.p1.boost)} · Player 2: ${names(BINDS.p2)}, boost ${keyName(BINDS.p2.boost)} · ${keyName(BINDS.pause)} pauses · change them in Controls`
@@ -1073,7 +1085,7 @@ function play(delay = .4, runId = null) {
   if (!has('drums')) tracks.push({ev: a.drums, i: 0, fn: (e, when) => S.pad(e.p, e.v, when, back)});
   if (!has('lead')) tracks.push({ev: a.lead, i: 0, fn: (e, when) => { for (const m of e.n) S.note(gtr, m, .6, when, e.d * spb, amp.input); }});
 
-  G = {a, spb, T0, players: ps, back, backBase: .55, tracks, runId, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => smoothNow(perf) - T0};
+  G = {a, spb, T0, players: ps, back, backBase: .55, tracks, runId, coop: coopOn(), band: .6, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => smoothNow(perf) - T0};
   G.timer = setInterval(schedule, 25);
   schedule();
   const s = LIST[songIdx];
@@ -1459,10 +1471,15 @@ function frame() {
     });
     if (p.surgeOn) { p.surge -= dt / G.spb / 32; if (p.surge <= 0) { p.surge = 0; p.surgeOn = false; } }
     p.crowd = Math.min(1, p.crowd);
-    if (p.crowd <= 0) {
+    if (G.coop) p.crowd = Math.max(-1, p.crowd);    // a band member deep in the red drags the band meter down
+    else if (p.crowd <= 0) {
       if (noFail) p.crowd = 0;
       else { p.failed = true; p.failedAt = t; mute(p); notice(p, 'Failed'); }
     }
+  }
+  if (G.coop) {
+    G.band = Math.max(0, Math.min(1, bandCrowd()));
+    if (G.band <= 0 && !noFail) for (const p of G.players) if (!p.failed) { p.failed = true; p.failedAt = t; mute(p); notice(p, 'The band failed'); }
   }
   if (G.players.every(p => p.failed)) { finish(); return; }
   draw(t);
@@ -1470,7 +1487,7 @@ function frame() {
   if (mode === 'online' && room && now - G.lastPresence > 300) {
     G.lastPresence = now;
     const p = G.players[0];
-    presence({score: Math.floor(p.stats.score), combo: p.stats.combo, pct: pctOf(p), st: p.failed ? 'failed' : 'play'});
+    presence({score: Math.floor(p.stats.score), combo: p.stats.combo, pct: pctOf(p), crowd: +p.crowd.toFixed(3), st: p.failed ? 'failed' : 'play'});
     renderBoard();
   }
   if (t > G.endT || G.ended) finish();
@@ -1828,7 +1845,8 @@ function highway(p, t, vx, vw, e) {
 function playerHud(p, t, vx, vw, baseMult) {
   const {cx, wb} = p.geo, st = p.stats;
   const m = mult(p), ring = m >= (p.surgeOn ? 8 : 4) ? 1 : (st.combo % 10) / 10, mc = p.surgeOn ? '#56d6c9' : MULT_COL[baseMult - 1];
-  p.shown = (p.shown || 0) + (st.score - (p.shown || 0)) * .25;   // the score rolls up
+  const total = G.coop ? bandScore() : st.score;
+  p.shown = (p.shown || 0) + (total - (p.shown || 0)) * .25;   // the score rolls up
   if (G.players.length > 1) {
     g2.fillStyle = '#efe9e1'; g2.font = '700 15px Figtree, sans-serif'; g2.textAlign = 'center';
     g2.fillText(`Player ${p.k + 1} · ${p.inst.title} · ${p.D.label}`, cx, H * .035);
@@ -1845,7 +1863,7 @@ function playerHud(p, t, vx, vw, baseMult) {
   g2.save(); g2.translate(cx - wb / 2 - 22 - 190 * scL, H * .44); g2.scale(scL, scL);
   glass(0, 0, 190, 232);
   g2.textAlign = 'left'; g2.textBaseline = 'alphabetic';
-  g2.fillStyle = '#a89f95'; g2.font = '700 12px Figtree, sans-serif'; g2.fillText('SCORE', 18, 28);
+  g2.fillStyle = '#a89f95'; g2.font = '700 12px Figtree, sans-serif'; g2.fillText(G.coop ? 'BAND SCORE' : 'SCORE', 18, 28);
   g2.fillStyle = '#efe9e1'; g2.font = '800 34px Figtree, sans-serif'; g2.fillText(Math.floor(p.shown).toLocaleString(), 18, 64, 156);
   const mx = 52, my = 124;
   if (m > 1) { g2.fillStyle = hexA(mc, .18); g2.beginPath(); g2.arc(mx, my, 44, 0, Math.PI * 2); g2.fill(); }
@@ -1869,9 +1887,21 @@ function playerHud(p, t, vx, vw, baseMult) {
   g2.restore();
   // Boost and Crowd meters, right of the highway, in their own card (kept clear of the touch Boost button)
   const roomR = vx + vw - (cx + wb / 2) - 24, scR = Math.max(.5, Math.min(1, roomR / 144, H * .5 / 286)), mh = 230, by0 = 18;
-  g2.save(); g2.translate(cx + wb / 2 + 22, H * (TOUCH ? .2 : .36)); g2.scale(scR, scR);
+  const crowd = G.coop ? G.band : p.crowd, cardY = H * (TOUCH ? .2 : .36);
+  // solo: how much of it has been hit so far, as a percentage, just above the meters (beside the highway, never on it)
+  const solo = soloNow(p, t);
+  if (solo) {
+    const pct = Math.round(solo.gems.filter(g => g.hit && g.hit !== 'miss').length / solo.gems.length * 100);
+    g2.save(); g2.translate(cx + wb / 2 + 22, Math.max(H * .02, cardY - 90 * scR)); g2.scale(scR, scR);
+    glass(0, 0, 132, 76);
+    g2.textAlign = 'center'; g2.textBaseline = 'alphabetic';
+    g2.fillStyle = '#a89f95'; g2.font = '700 11px Figtree, sans-serif'; g2.fillText('SOLO', 66, 22);
+    g2.fillStyle = pct === 100 ? '#56d6c9' : '#ffd166'; g2.font = '800 32px Figtree, sans-serif'; g2.fillText(pct + '%', 66, 60);
+    g2.restore();
+  }
+  g2.save(); g2.translate(cx + wb / 2 + 22, cardY); g2.scale(scR, scR);
   glass(0, 0, 132, mh + 56);
-  [['BOOST', p.surge, '#56d6c9', '#c9fff8'], ['CROWD', p.crowd, ...(p.crowd < .33 ? ['#e5484d', '#ff9a9e'] : p.crowd < .66 ? ['#f2c94c', '#fff0b3'] : ['#3fbf6f', '#b7f5cd'])]].forEach(([label, v, c0, c1], k) => {
+  [['BOOST', p.surge, '#56d6c9', '#c9fff8'], ['CROWD', crowd, ...(crowd < .33 ? ['#e5484d', '#ff9a9e'] : crowd < .66 ? ['#f2c94c', '#fff0b3'] : ['#3fbf6f', '#b7f5cd'])]].forEach(([label, v, c0, c1], k) => {
     const x = 26 + k * 56, by = 18, bh = mh - 6;
     g2.fillStyle = '#0c090c'; g2.beginPath(); g2.roundRect(x, by, 24, bh, 12); g2.fill();
     for (let q = 1; q < 4; q++) { g2.fillStyle = 'rgba(255,255,255,.08)'; g2.fillRect(x + 4, by + bh * q / 4, 16, 1.5); }
@@ -1909,6 +1939,15 @@ function playerHud(p, t, vx, vw, baseMult) {
     g2.fillText('FAILED', cx, H * .45);
   }
 }
+// A player's solos: the notes of each, shown from just before the first until 2 s after the last (the final %)
+function soloNow(p, t) {
+  if (!p.solos) {
+    const by = new Map();
+    for (const g of p.gems) if (g.solo != null) (by.get(g.solo) || by.set(g.solo, []).get(g.solo)).push(g);
+    p.solos = [...by.values()].map(gems => ({gems, t0: Math.min(...gems.map(g => g.t)), t1: Math.max(...gems.map(g => g.t + (g.tail || 0)))}));
+  }
+  return p.solos.find(s => t > s.t0 - 1 && t < s.t1 + 2);
+}
 const starCount = p => {
   const r = p.stats.score / Math.max(1, p.base);
   return r >= 2.8 ? 5 : r >= 2 ? 4 : r >= 1.2 ? 3 : r >= .6 ? 2 : 1;
@@ -1931,13 +1970,15 @@ function finish() {
     return {p, st, pct, stars, score, isBest};
   });
   const solo = rows.length === 1, r0 = rows[0];
-  if (solo) {
+  if (G.coop) {
+    $('r-head').textContent = r0.p.failed ? `The band failed at ${Math.round(r0.p.failedAt / G.endT * 100)}%` : 'Band complete!';
+  } else if (solo) {
     $('r-head').textContent = r0.p.failed ? `Song failed at ${Math.round(r0.p.failedAt / G.endT * 100)}%` : r0.pct === 100 && r0.st.over === 0 ? 'Full combo!' : r0.pct >= 90 ? 'Great show!' : 'Song complete';
   } else {
     const w = rows.slice().sort((a, b) => b.score - a.score)[0];
     $('r-head').textContent = rows[0].score === rows[1].score ? 'A tie!' : `Player ${w.p.k + 1} wins!`;
   }
-  $('r-song').textContent = `${s.title}${solo ? ` · ${r0.p.D.label}${G.video ? '' : ' · ' + r0.p.inst.title}` : ''}`;
+  $('r-song').textContent = `${s.title}${solo ? ` · ${r0.p.D.label}${G.video ? '' : ' · ' + r0.p.inst.title}` : ''}${G.coop ? ` · Band score ${Math.floor(bandScore()).toLocaleString()}` : ''}`;
   $('r-players').innerHTML = rows.map(r => `<div class="r-card">
       ${solo ? '' : `<h4>Player ${r.p.k + 1}</h4><p class="r-sub">${r.p.inst.title} · ${r.p.D.label}</p>`}
       <div class="r-grade g-${grade(r)}">${grade(r)}</div>
@@ -2310,6 +2351,19 @@ function p2pJoin(name) {
 }
 
 let roomApi = null, room = null, roomPeers = [], lastStart = null, lastPrep = null;
+// Versus or co-op, for 2 players here and for online rooms (whoever starts a song sets it for the whole room).
+// Co-op: one band score, and one crowd meter, the average of everyone's; when it empties the whole band fails.
+let teamMode = load('rock-team', 'vs');
+const coopOn = () => teamMode === 'coop' && (mode === 'duo' || (mode === 'online' && !!room));
+function setTeam(v) { teamMode = v === 'coop' ? 'coop' : 'vs'; $('d-team').value = teamMode; save('rock-team', teamMode); }
+setTeam(teamMode);
+$('d-team').addEventListener('change', e => setTeam(e.target.value));
+const bandPeers = () => (mode === 'online' && room && G ? roomPeers.filter(p => !p.isMe && p.presence.run === G.runId) : []);
+const bandScore = () => G.players.reduce((a, p) => a + p.stats.score, 0) + bandPeers().reduce((a, p) => a + (Number(p.presence.score) || 0), 0);
+function bandCrowd() {
+  const v = [...G.players.map(p => p.crowd), ...bandPeers().map(p => (typeof p.presence.crowd === 'number' ? p.presence.crowd : .6))];
+  return v.reduce((a, b) => a + b, 0) / v.length;
+}
 let nick = load('rock-nick', '') || 'Player ' + Math.floor(Math.random() * 900 + 100);
 $('o-nick').value = nick;
 const direct = typeof RTCPeerConnection === 'function' ? {join: p2pJoin} : null;
@@ -2359,7 +2413,9 @@ function renderBoard(el = $('g-board')) {
     .map(p => ({name: peerName(p), me: p.isMe, score: Number(p.presence.score) || 0, pct: Number(p.presence.pct) || 0, st: p.presence.st}))
     .sort((a, b) => b.score - a.score);
   el.innerHTML = '';
-  const h = document.createElement('h4'); h.textContent = 'Room'; el.append(h);
+  const h = document.createElement('h4');
+  h.textContent = G?.coop || (!G && teamMode === 'coop') ? `Band · ${rows.reduce((a, r) => a + r.score, 0).toLocaleString()}` : 'Room';
+  el.append(h);
   rows.forEach((r, i) => {
     const d = document.createElement('div');
     d.className = r.me ? 'me' : '';
@@ -2383,13 +2439,14 @@ function startPressed() {
   if (mode !== 'online' || !room) { play(); return; }
   const s = LIST[songIdx], id = Math.random().toString(36).slice(2, 10);
   if (!shareable(s)) { onlineStatus('Imported songs live only in your browser, so they can’t be started for the room. Pick another song.'); return; }
-  if (!s.ch) { presence({start: {song: s.id, at: Date.now() + 5000, id}}); return; }
-  presence({start: {song: s.id, at: 0, id}});
+  const coop = teamMode === 'coop';
+  if (!s.ch) { presence({start: {song: s.id, at: Date.now() + 5000, id, coop}}); return; }
+  presence({start: {song: s.id, at: 0, id, coop}});
   const t0 = Date.now(), wait = setInterval(() => {
     const ready = roomPeers.every(p => p.presence.ready === id);
     if (!room || (!ready && Date.now() - t0 < 60000)) { if (!room) clearInterval(wait); return; }
     clearInterval(wait);   // everyone is ready, or a minute passed: whoever is ready plays
-    presence({start: {song: s.id, at: Date.now() + 4000, id}});
+    presence({start: {song: s.id, at: Date.now() + 4000, id, coop}});
   }, 500);
 }
 function checkStart() {
@@ -2414,7 +2471,8 @@ function checkStart() {
     const song = LIST[idx];
     if (song.ch ? !song.ch.buffers : !needed().every(S.isLoaded)) { onlineStatus('A song started, but it’s still loading here. Join the next one.'); return; }
     songIdx = idx;
-    onlineStatus(`${peerName(p)} started ${song.title}…`);
+    if (typeof s.coop === 'boolean') setTeam(s.coop ? 'coop' : 'vs');
+    onlineStatus(`${peerName(p)} started ${song.title}${s.coop ? ' (co-op)' : ''}…`);
     play(Math.max(.4, wait / 1000), s.id);
     return;
   }
