@@ -362,6 +362,26 @@ function chResolve(s) {
   return s.ch.resolving;
 }
 
+// Loudness of a decoded stem, used to level-match songs and stems: mean power after the K-weighting filters of
+// loudness meters (ITU BS.1770, 48 kHz coefficients), so bass and kick count about as much as the ear hears them.
+// shortcut: 1 second out of every 4 is measured, plenty for a whole song.
+const power = b => {
+  const sr = b.sampleRate, step = sr * 4, len = sr, skip = sr / 10;
+  let sum = 0, n = 0;
+  for (let c = 0; c < b.numberOfChannels; c++) {
+    const d = b.getChannelData(c);
+    for (let at = 0; at + len <= d.length; at += step) {
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0;   // shelf, then high-pass; settles in the first 0.1 s
+      for (let i = 0; i < len; i++) {
+        const x = d[at + i], y = 1.53512486 * x - 2.69169619 * x1 + 1.19839281 * x2 + 1.69065929 * y1 - .73248077 * y2;
+        const z = y - 2 * y1 + y2 + 1.99004745 * z1 - .99007225 * z2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y; z2 = z1; z1 = z;
+        if (i >= skip) { sum += z * z; n++; }
+      }
+    }
+  }
+  return n ? sum / n : 0;
+};
 // Decode the song's audio once, when it is first picked (a stem that won't decode is skipped)
 function chDecode(s) {
   if (s.ch.decoding) return s.ch.decoding;
@@ -372,6 +392,7 @@ function chDecode(s) {
   })).then(list => {
     const ok = list.filter(Boolean);
     s.ch.buffers = Object.fromEntries(ok);
+    s.ch.lvl = Object.fromEntries(ok.map(([n, b]) => [n, power(b)]));
     if (!ok.length) s.ch.error = true;
     else s.ch.duration = Math.max(...ok.map(([, b]) => b.duration)) + .5;   // the song lasts as long as its audio
   });
@@ -549,19 +570,33 @@ function playCH() {
     gems.forEach(g => byLane[Math.min(D.lanes - 1, g.lane)].push(g));
     const phrases = {};
     for (const g of gems) if (g.surge !== null) (phrases[g.surge] ||= {total: 0, hit: 0, broken: false}).total++;
-    const bus = ac.createGain();
-    bus.connect(OUT);
+    const bus = ac.createGain(), lvl = ac.createGain();   // bus: muted on a miss; lvl: this song's level match
+    bus.connect(OUT); lvl.connect(bus);
     const stems = (STEMS[part] || []).filter(n => ch.buffers[n] && !owned.has(n));
-    stems.forEach(n => { owned.add(n); startBuf(ch.buffers[n], bus); });
+    stems.forEach(n => { owned.add(n); startBuf(ch.buffers[n], lvl); });
     return {
-      k, c, inst: {title: PART_LABEL[part]}, part, D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases, layout: layouts[k], bus, stem: [],
+      k, c, inst: {title: PART_LABEL[part]}, part, D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases, layout: layouts[k], bus, lvl, stemNames: stems, stem: [],
       base: gems.reduce((a, g) => a + 50 + g.tailBeats * 25, 0), holding: Array(5).fill(null), pressed: Array(5).fill(false), flash: Array(5).fill(0), sparks: [],
       stats: {score: 0, combo: 0, max: 0, perfect: 0, great: 0, good: 0, miss: 0, over: 0, surges: 0},
       crowd: .6, surge: 0, surgeOn: false, muted: false, failed: false, note: null, geo: null
     };
   });
   for (const n in ch.buffers) if (!owned.has(n)) startBuf(ch.buffers[n], back);
-  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: 1, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
+  // Level match. Multitrack charts (Guitar Hero rips) play about 5 dB quieter than one-file songs, with the guitar
+  // stem mixed hot: a player's guitar-like stem is kept at least 6 dB under the band (cut by 6 dB at most),
+  // then the whole song is brought to one loudness (about -8.5 LUFS, moved between -4.5 and +8 dB).
+  const pw = n => ch.lvl?.[n] || 0, sumPw = names => names.reduce((a, n) => a + pw(n), 0);
+  const restPw = sumPw(Object.keys(ch.buffers).filter(n => !owned.has(n)));
+  let total = restPw;
+  for (const p of ps) {
+    const own = sumPw(p.stemNames), over = restPw > 1e-5 && !['drums', 'bass'].includes(p.part) ? own / restPw / 10 ** -.6 : 1;
+    p.trim = over > 1 ? Math.max(.5, 1 / Math.sqrt(over)) : 1;
+    total += own * p.trim ** 2;
+  }
+  const norm = total > 1e-7 ? Math.min(2.5, Math.max(.6, Math.sqrt(10 ** -1.08 / total))) : 1;
+  for (const p of ps) p.lvl.gain.value = norm * p.trim;
+  back.gain.value = norm * MIX.beat / 100;
+  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
        time: perf => smoothNow(perf) - T0 - (s.offset || 0)};
   $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
@@ -674,7 +709,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value}};
+window.RockStage = {cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
