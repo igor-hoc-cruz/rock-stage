@@ -721,7 +721,7 @@ function menu() {
   loadWatch();
   presence({st: 'lobby'});
 }
-// A cover for every song: the album art when there is one, otherwise colours and initials from its name
+// A cover for every song: the album art when there is one, otherwise a plain tile with a note
 function cover(s, big) {
   const el = document.createElement('span');
   el.className = big ? 'cover big' : 'cover';
@@ -730,9 +730,8 @@ function cover(s, big) {
     img.src = s.art; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
     el.append(img);
   } else {
-    const h = parseInt(hashStr(s.title + s.band), 36) % 360;
-    el.style.background = `linear-gradient(135deg, hsl(${h} 70% 48%), hsl(${(h + 50) % 360} 65% 22%))`;
-    el.textContent = s.title.split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase();
+    el.classList.add('blank');
+    el.textContent = '♪';
   }
   return el;
 }
@@ -753,25 +752,39 @@ function renderSongs() {
   const order = visibleOrder();
   $('s-count').textContent = `${order.length} of ${LIST.length} songs`;
   if (!order.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = 'No band or song matches that search.'; list.append(li); }
-  let letter = '';
+  // Band A–Z: each band gets one header (its album art, name, song count) with its songs under it
+  const grouped = sortBy === 'band', bandOf = s => s.band.trim().toLowerCase(), groups = new Map();
+  if (grouped) for (const i of order) {
+    const g = groups.get(bandOf(LIST[i])) || {n: 0, art: null};
+    g.n++; g.art ||= LIST[i].art; groups.set(bandOf(LIST[i]), g);
+  }
+  let letter = '', band = null;
   order.forEach(i => {
     const s = LIST[i];
-    if (sortBy !== 'default') {                                // A, B, C… headers while sorted
-      const k = ((sortBy === 'band' ? s.band : s.title).trim()[0] || '#').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if (grouped && bandOf(s) !== band) {
+      band = bandOf(s);
+      const g = groups.get(band), h = document.createElement('li'), nm = document.createElement('b'), n = document.createElement('span');
+      h.className = 'band';
+      h.append(cover({...s, art: g.art}));
+      nm.textContent = s.band; n.textContent = `${g.n} song${g.n > 1 ? 's' : ''}`;
+      h.append(nm, n); list.append(h);
+    } else if (sortBy === 'title') {                           // A, B, C… headers by song title
+      const k = (s.title.trim()[0] || '#').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
       const L = /[A-Z]/.test(k) ? k : '#';
       if (L !== letter) { letter = L; const h = document.createElement('li'); h.className = 'letter'; h.textContent = L; list.append(h); }
     }
     const li = document.createElement('li'), b = document.createElement('button');
-    b.className = 'song'; b.dataset.i = i; b.setAttribute('aria-current', i === songIdx);
+    b.className = grouped ? 'song in-band' : 'song'; b.dataset.i = i; b.setAttribute('aria-current', i === songIdx);
     const t = document.createElement('b'), sp = document.createElement('span'), em = document.createElement('em');
     t.textContent = s.title;                                   // imported titles come from files: text only
-    sp.textContent = `${s.band} · ${fmt(songLen(i))} · ${s.ch ? 'Clone Hero chart' : s.bpm + ' bpm'}`;
+    sp.textContent = grouped ? (s.ch ? fmt(songLen(i)) : `${fmt(songLen(i))} · ${s.bpm} bpm`) : `${s.band} · ${fmt(songLen(i))} · ${s.ch ? 'Clone Hero chart' : s.bpm + ' bpm'}`;
     const bk = best[bestKey(i, cfg[0])];
     em.textContent = bk ? starText(bk.stars) : '';
     const txt = document.createElement('span');
     txt.className = 'song-text';
     txt.append(t, sp);
-    b.append(cover(s), txt, em); li.append(b); list.append(li);
+    if (grouped) b.append(txt, em); else b.append(cover(s), txt, em);
+    li.append(b); list.append(li);
   });
 }
 let searchTimer = null;

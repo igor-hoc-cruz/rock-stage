@@ -338,6 +338,22 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #d-play{position:sticky;bottom:0;z-index:2}
 #g-detail{scroll-padding-bottom:70px}
 @media (max-height:540px) and (orientation:landscape){.mix{padding:6px 10px;gap:2px}.mix label{grid-template-columns:100px minmax(0,1fr) 40px}}
+/* songs without art: a plain tile, no colours or initials */
+.cover.blank{background:#1a1517!important;box-shadow:inset 0 0 0 1px #ffffff12!important;color:#6f6266;font:400 22px Figtree,sans-serif}
+.cover.big.blank{font-size:72px}
+/* Band A–Z: one header per band, its songs as quiet rows underneath */
+#g-songs li.band{position:sticky;top:62px;z-index:1;display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:0 12px;margin:14px 0 2px;padding:8px 10px;border-radius:12px;background:#120e10f2;backdrop-filter:blur(8px);box-shadow:0 1px 0 #d8b46c33}
+#g-songs li.band:first-child{margin-top:0}
+#g-songs li.band .cover{width:44px;height:44px;border-radius:8px}
+#g-songs li.band b{font:700 17px Figtree,sans-serif;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#g-songs li.band span:not(.cover){color:var(--muted);font-size:13px}
+#g-songs .song.in-band{grid-template-columns:minmax(0,1fr) auto!important;min-height:48px;padding:6px 14px 6px 66px!important;border-radius:10px!important;background:transparent!important;border-color:transparent!important}
+#g-songs .song.in-band .song-text{grid-column:1}
+#g-songs .song.in-band em{grid-column:2!important}
+#g-songs .song.in-band .song-text b{font-size:15px;font-weight:600}
+#g-songs .song.in-band[aria-current=true]{background:linear-gradient(90deg,#4a3820cc,#2a201899)!important;border-color:transparent!important}
+@media (hover:hover) and (pointer:fine){#g-songs .song.in-band:hover{background:#ffffff0a!important}}
+@media (max-height:540px) and (orientation:landscape){#g-songs li.band{grid-template-columns:36px minmax(0,1fr) auto;padding:6px 8px}#g-songs li.band .cover{width:36px;height:36px}#g-songs .song.in-band{min-height:40px;padding-left:54px!important}}
 </style>
 </head>
 <body>
