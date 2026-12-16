@@ -35,6 +35,27 @@ const GM_DRUMS = {35: 'kick', 36: 'kick', 37: 'snare', 38: 'snare', 39: 'snare',
   51: 'ride', 53: 'ride', 59: 'ride'};
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+
+// Sound and light, set from the song menu or the pause card: volume, the band behind your part, and bloom
+const MIX = {vol: 100, beat: 100, bloom: 50, ...load('rock-mix', {})};
+const OUT = ac.createGain();             // everything the game plays goes through here
+OUT.gain.value = MIX.vol / 100;
+OUT.connect(S.out);
+const ytVol = () => Math.round(MIX.vol * (G?.players.some(p => p.muted) ? .3 : 1));   // a video can't lose one part, so it dips
+const MIX_ROWS = [['vol', 'Volume'], ['beat', 'Background beat'], ['bloom', 'Bloom']];
+for (const box of document.querySelectorAll('.mix'))
+  box.innerHTML = MIX_ROWS.map(([k, label]) => `<label>${label} <input type="range" min="0" max="100" step="1" data-k="${k}" value="${MIX[k]}" aria-label="${label}"> <output>${MIX[k]}%</output></label>`).join('');
+document.addEventListener('input', e => {
+  const k = e.target.dataset?.k;
+  if (!k || !e.target.closest('.mix')) return;
+  MIX[k] = +e.target.value;
+  save('rock-mix', MIX);
+  for (const i of document.querySelectorAll(`.mix input[data-k="${k}"]`)) { i.value = MIX[k]; i.nextElementSibling.textContent = MIX[k] + '%'; }
+  const t = ac.currentTime;
+  OUT.gain.setTargetAtTime(MIX.vol / 100, t, .02);
+  if (G?.back) G.back.gain.setTargetAtTime(G.backBase * MIX.beat / 100, t, .02);
+  if (G?.video) G.yt?.setVolume?.(ytVol());
+});
 // ---------- Controls: every key and controller button can be changed (saved in this browser) ----------
 const DEFAULT_BINDS = {
   solo: {lanes: ['KeyD', 'KeyF', 'KeyJ', 'KeyK', 'KeyL'], boost: 'Space'},
@@ -499,7 +520,8 @@ function playCH() {
   const layouts = layoutsFor(mode), T0 = ac.currentTime + 1.5, owned = new Set(), sources = [];
   const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.connect(dest); src.start(T0); sources.push(src); };
   const back = ac.createGain();
-  back.connect(S.out);
+  back.connect(OUT);
+  back.gain.value = MIX.beat / 100;
   const ps = players().map((c, k) => {
     const part = chPartOf(c, s), D = DIFFS[c.diff];
     const seen = {}, gems = (ch.parts[part]?.[c.diff] || ch.parts[part]?.[3] || []).map(g => ({...g, lane: Math.min(D.lanes - 1, g.lane), hit: null, holding: false, dropped: false}))
@@ -510,7 +532,7 @@ function playCH() {
     const phrases = {};
     for (const g of gems) if (g.surge !== null) (phrases[g.surge] ||= {total: 0, hit: 0, broken: false}).total++;
     const bus = ac.createGain();
-    bus.connect(S.out);
+    bus.connect(OUT);
     const stems = (STEMS[part] || []).filter(n => ch.buffers[n] && !owned.has(n));
     stems.forEach(n => { owned.add(n); startBuf(ch.buffers[n], bus); });
     return {
@@ -521,7 +543,7 @@ function playCH() {
     };
   });
   for (const n in ch.buffers) if (!owned.has(n)) startBuf(ch.buffers[n], back);
-  G = {ch: true, noBeats: true, spb: .5, T0, players: ps, back, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
+  G = {ch: true, noBeats: true, spb: .5, T0, players: ps, back, backBase: 1, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
        time: perf => smoothNow(perf) - T0 - (s.offset || 0)};
   $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
@@ -634,7 +656,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0}))};
+window.RockStage = {chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, back: G.back?.gain.value, out: OUT.gain.value}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
@@ -916,7 +938,7 @@ function makePlayer(k, c, a, layout) {
   const inst = S.byId(c.inst), part = partOf(c), D = DIFFS[c.diff];
   const gems = chart(songIdx, c.diff, inst, part);
   const bus = ac.createGain();
-  bus.connect(S.out);
+  bus.connect(OUT);
   const dest = part === 'drums' ? bus : inst.id === 'guitar' ? S.drive(bus, .55).input : inst.synth === 'triangle' ? S.tri(bus) : bus;
   const theremin = part !== 'drums' && inst.synth === 'theremin' ? S.theremin(bus) : null;
   linkChords(gems);
@@ -941,8 +963,8 @@ function play(delay = .4, runId = null) {
   const layouts = layoutsFor(mode);
   const ps = players().map((c, k) => makePlayer(k, c, a, layouts[k]));
   const back = ac.createGain();
-  back.connect(S.out);
-  back.gain.value = .55;
+  back.connect(OUT);
+  back.gain.value = .55 * MIX.beat / 100;
   const amp = S.drive(back, .7);
   const T0 = ac.currentTime + Math.max(.4, delay);
   const at = beat => T0 + (beat + COUNT) * spb;
@@ -972,7 +994,7 @@ function play(delay = .4, runId = null) {
   if (!has('drums')) tracks.push({ev: a.drums, i: 0, fn: (e, when) => S.pad(e.p, e.v, when, back)});
   if (!has('lead')) tracks.push({ev: a.lead, i: 0, fn: (e, when) => { for (const m of e.n) S.note(gtr, m, .6, when, e.d * spb, amp.input); }});
 
-  G = {a, spb, T0, players: ps, back, tracks, runId, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => smoothNow(perf) - T0};
+  G = {a, spb, T0, players: ps, back, backBase: .55, tracks, runId, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => smoothNow(perf) - T0};
   G.timer = setInterval(schedule, 25);
   schedule();
   const s = LIST[songIdx];
@@ -1040,8 +1062,8 @@ function linkChords(gems) {
 }
 const winFor = g => (g.chord && g.chord.some(o => o !== g && o.hit && o.hit !== 'miss') ? WIN.good + CHORD_GRACE : WIN.good);
 const mult = p => Math.min(4, 1 + Math.floor(p.stats.combo / 10)) * (p.surgeOn ? 2 : 1);
-function mute(p) { if (p.muted) return; p.muted = true; if (G.video) G.yt?.setVolume?.(30); else p.bus.gain.setTargetAtTime(0, ac.currentTime, .012); }   // a video can't lose one part, so it dips
-function unmute(p) { if (!p.muted || p.failed) return; p.muted = false; if (G.video) G.yt?.setVolume?.(100); else p.bus.gain.setTargetAtTime(1, ac.currentTime, .004); }
+function mute(p) { if (p.muted) return; p.muted = true; if (G.video) G.yt?.setVolume?.(ytVol()); else p.bus.gain.setTargetAtTime(0, ac.currentTime, .012); }   // a video can't lose one part, so it dips
+function unmute(p) { if (!p.muted || p.failed) return; p.muted = false; if (G.video) G.yt?.setVolume?.(ytVol()); else p.bus.gain.setTargetAtTime(1, ac.currentTime, .004); }
 const notice = (p, text) => { p.note = {text, t: performance.now()}; };
 
 // ---------- Hitting ----------
@@ -1378,20 +1400,60 @@ function frame() {
 
 function draw(t) {
   // how loud the music is right now drives the lights and the crowd
-  G.energy = Math.max(Math.min(1, S.level() * 4), (G.energy || 0) * .92);
+  const lv = S.level();
+  G.energy = Math.max(Math.min(1, lv * 4), (G.energy || 0) * .92);
+  beat(t, lv);
   const e = G.energy, n = G.players.length;
   if (G.video) {                                     // the clip plays beside the highway, never under it
     g2.clearRect(0, 0, W, H);
     G.players.forEach(p => highway(p, t, 0, W, e));
-    return;
+  } else {
+    stage(t, e, G.players.some(p => p.surgeOn));
+    G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
   }
-  stage(t, e, G.players.some(p => p.surgeOn));
-  G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
+  bloom();
+}
+
+// G.kick jumps to 1 on each beat and fades. Songs played here: a jump in loudness is a beat.
+// A video's sound never reaches this page, so its pulse follows the tempo grid instead.
+function beat(t, lv) {
+  const now = performance.now(), fd = now - (G.lastDraw || now);
+  G.lastDraw = now;
+  G.kick = (G.kick || 0) * Math.exp(-fd / 170);
+  if (G.video) { if (t > 0) G.kick = Math.max(G.kick, 1 - (t / G.spb % 1) * 3); return; }
+  G.lvlAvg = G.lvlAvg === undefined ? lv : G.lvlAvg * .94 + lv * .06;
+  if (lv > G.lvlAvg * 1.25 + .008 && now - (G.lastKick || 0) > 180) { G.kick = 1; G.lastKick = now; }
+}
+
+// Bloom: the frame shrunk by halves (each halving stays smooth), squared so only bright parts glow,
+// then laid back over the frame, stronger on each beat. MIX.bloom 0 turns it off.
+const BLOOM = [document.createElement('canvas'), document.createElement('canvas'), document.createElement('canvas')];
+function bloom() {
+  const amt = MIX.bloom / 100;
+  if (!amt) return;
+  const cv = g2.canvas;
+  let src = cv;
+  for (const c of BLOOM) {
+    const w = Math.max(1, src.width >> 1), h = Math.max(1, src.height >> 1);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const x = c.getContext('2d');
+    x.globalCompositeOperation = 'copy'; x.drawImage(src, 0, 0, w, h);
+    src = c;
+  }
+  const x = src.getContext('2d');
+  x.globalCompositeOperation = 'multiply'; x.drawImage(src, 0, 0);
+  g2.save();
+  g2.setTransform(1, 0, 0, 1, 0, 0);
+  g2.globalCompositeOperation = 'lighter';
+  g2.globalAlpha = Math.min(1, amt * (.35 + (REDUCED ? .2 : .9) * G.kick));
+  g2.imageSmoothingEnabled = true; g2.imageSmoothingQuality = 'high';
+  g2.drawImage(src, 0, 0, cv.width, cv.height);
+  g2.restore();
 }
 
 // The view from the stage: you look out over the monitors at the crowd while the lights sweep over them
 const STAGE_IMG = new Image();
-STAGE_IMG.src = 'assets/stage-view.webp';
+STAGE_IMG.src = 'assets/crowd-night.webp';
 function stage(t, e, boost) {
   const bg = g2.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, boost ? '#062421' : '#1b1022'); bg.addColorStop(.6, '#0b080d'); bg.addColorStop(1, '#050405');
@@ -2018,7 +2080,7 @@ async function playVideo(record) {
         if (d) { run.endT = d + .5; v.dur = d; }
         const title = e.target.getVideoData && e.target.getVideoData().title;
         if (title) { v.title = title.slice(0, 80); saveVideos(); }
-        e.target.setVolume(100);
+        e.target.setVolume(ytVol());
         e.target.playVideo();
       },
       onStateChange: e => { if (G === run && e.data === 0) run.ended = true; },

@@ -157,7 +157,7 @@ input[type=checkbox]{accent-color:var(--gold);width:18px;height:18px}
 #g-board h4,#r-board h4{margin:0 0 4px;color:var(--ink);font-size:14px}
 #g-board .me,#r-board .me{color:var(--gold)}
 #g-pause{position:absolute;inset:0;display:grid;place-items:center;background:#000b}
-#g-pause div{display:grid;gap:10px;padding:24px;border-radius:14px;background:#141113;border:1px solid var(--line);min-width:240px;text-align:center}
+#g-pause>div{display:grid;gap:10px;padding:24px;border-radius:14px;background:#141113;border:1px solid var(--line);min-width:240px;text-align:center}
 #g-pause h3{margin:0 0 6px;font:600 32px "Cormorant Garamond",Georgia,serif}
 #g-result{flex:1;overflow:auto;padding:24px 16px 40px;text-align:center}
 #r-head{margin:10px 0 0;font:600 clamp(36px,6vw,56px)/1.05 "Cormorant Garamond",Georgia,serif}
@@ -246,7 +246,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 @keyframes rise{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
 .r-card{background:#141113e6!important;box-shadow:0 20px 50px -30px #000}
 /* ---------- Rock stage: stage backdrop, two scroll areas, phones ---------- */
-#game{background:#050405 url("assets/arena.webp") center/cover no-repeat}
+#game{background:#050405 url("assets/crowd-night.webp") center/cover no-repeat}
 #game::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,4,5,.55),rgba(5,4,5,.88));pointer-events:none}
 #game>*{position:relative}
 #g-play{position:relative}
@@ -311,11 +311,11 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #s-q{background:#1a1517e6}
 /* pause: blurred stage behind a glass card */
 #g-pause{background:#05040599;backdrop-filter:blur(8px)}
-#g-pause div{min-width:280px;padding:28px;border-radius:20px;background:linear-gradient(180deg,#241c20f0,#120e11f5);border:1px solid #d8b46c55;box-shadow:0 40px 80px -30px #000;transition:transform 200ms var(--ease-out),opacity 200ms}
+#g-pause>div{min-width:280px;padding:28px;border-radius:20px;background:linear-gradient(180deg,#241c20f0,#120e11f5);border:1px solid #d8b46c55;box-shadow:0 40px 80px -30px #000;transition:transform 200ms var(--ease-out),opacity 200ms}
 #g-pause h3{font-size:40px;color:#ecd39a}
 #g-pause button{min-height:48px;border-radius:12px}
 #p-resume{background:linear-gradient(180deg,#f3d48f,#c9a14f)!important;color:#1b1416!important;border:0!important;font-weight:800}
-@starting-style{#g-pause div{transform:scale(.96);opacity:0}}
+@starting-style{#g-pause>div{transform:scale(.96);opacity:0}}
 /* results: grade letter, accuracy bar, stat tiles */
 #g-result{background:radial-gradient(ellipse at 50% 0%,#d8b46c22,transparent 60%)}
 .r-card{border-radius:20px!important;padding:22px!important;border-color:#d8b46c40!important;background:linear-gradient(180deg,#221a1ef0,#110d10f2)!important}
@@ -327,8 +327,17 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 .r-card ul{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px!important}
 .r-card li{display:grid;gap:2px;padding:10px 6px;border-radius:12px;background:#ffffff08;border:1px solid #ffffff0d;font-size:12px}
 .r-card li b{font-size:20px}
-@media (prefers-reduced-motion:reduce){.r-grade{animation:none}#g-pause div{transition:none}}
+@media (prefers-reduced-motion:reduce){.r-grade{animation:none}#g-pause>div{transition:none}}
 @media (max-height:540px) and (orientation:landscape){.song{min-height:56px}.song .cover{width:44px;height:44px}.r-grade{font-size:64px}.r-card ul{grid-template-columns:repeat(4,minmax(0,1fr))}}
+/* sound and light sliders; Play stays in reach at the bottom of the side panel */
+.mix{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#100d0fcc}
+.mix label{display:grid!important;grid-template-columns:118px minmax(0,1fr) 44px;align-items:center;gap:10px;color:var(--muted);font-size:14px;text-align:left}
+.mix input[type=range]{width:100%;accent-color:var(--gold);min-height:28px;margin:0}
+.mix output{color:var(--ink);font-variant-numeric:tabular-nums;text-align:right}
+#g-pause .mix{margin-top:6px;min-width:300px}
+#d-play{position:sticky;bottom:0;z-index:2}
+#g-detail{scroll-padding-bottom:70px}
+@media (max-height:540px) and (orientation:landscape){.mix{padding:6px 10px;gap:2px}.mix label{grid-template-columns:100px minmax(0,1fr) 40px}}
 </style>
 </head>
 <body>
@@ -473,6 +482,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <ul id="o-peers"></ul>
         </div>
         <label id="ch-sync" hidden>Sync offset <input id="ch-offset" type="range" min="-0.3" max="0.3" step="0.01" value="0"> <output id="ch-off">0 ms</output></label>
+        <div class="mix" aria-label="Sound and light"></div>
         <label class="nofail"><input id="d-nofail" type="checkbox"> Can’t-lose mode: keep playing however many notes you miss</label>
         <button id="d-play" class="games">Play</button>
         <p id="d-load"></p>
@@ -502,7 +512,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
     <button id="t-pause" class="touch-only" aria-label="Pause">II</button>
     <button id="t-boost" class="touch-only" aria-label="Boost">BOOST</button>
     <div id="g-pause" hidden>
-      <div><h3>Paused</h3><button id="p-resume">Resume</button><button id="p-restart">Restart</button><button id="p-quit">Song list</button></div>
+      <div><h3>Paused</h3><button id="p-resume">Resume</button><button id="p-restart">Restart</button><button id="p-quit">Song list</button><div class="mix" aria-label="Sound and light"></div></div>
     </div>
   </div>
 

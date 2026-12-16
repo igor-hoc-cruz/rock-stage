@@ -735,7 +735,7 @@ addEventListener('blur', () => { if (!paused) releaseAll(); });   // never leave
 
 // ---------- Mouse wheel ----------
 addEventListener('wheel', e => {
-  if (paused || !cur.wheel) return;
+  if (paused || !cur.wheel || !$('game').hidden) return;   // the game's lists scroll normally
   e.preventDefault();
   const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);   // lines/pages -> pixels
   const t = ctx.currentTime;
