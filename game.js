@@ -26,7 +26,8 @@ const DIFFS = [
   {id: 'extreme', label: 'Extreme', lanes: 5, travel: 1.1, sus: .75}
 ];
 const COLORS = ['#56d6c9', '#ff7a8a', '#ffd166', '#8fa8ff', '#ff9f43'];
-const WIN = {perfect: .048, great: .09, good: .132};   // seconds either side of the line (20% wider than the first version, a bit friendlier)
+const WIN = {perfect: .048, great: .09, good: .132};
+const CHORD_GRACE = .08;   // extra time for the other fingers of a chord once one of its notes is hit   // seconds either side of the line (20% wider than the first version, a bit friendlier)
 const COUNT = 4;                                      // count-in beats
 const DRUM_LANE = {kick: 0, snare: 1, hhc: 2, hho: 2, tom1: 3, tom2: 3, tom3: 3, crash: 4, ride: 4};
 const GM_DRUMS = {35: 'kick', 36: 'kick', 37: 'snare', 38: 'snare', 39: 'snare', 40: 'snare', 42: 'hhc', 44: 'hhc', 46: 'hho',
@@ -501,7 +502,9 @@ function playCH() {
   back.connect(S.out);
   const ps = players().map((c, k) => {
     const part = chPartOf(c, s), D = DIFFS[c.diff];
-    const gems = (ch.parts[part]?.[c.diff] || ch.parts[part]?.[3] || []).map(g => ({...g, lane: Math.min(D.lanes - 1, g.lane), hit: null, holding: false, dropped: false}));
+    const seen = {}, gems = (ch.parts[part]?.[c.diff] || ch.parts[part]?.[3] || []).map(g => ({...g, lane: Math.min(D.lanes - 1, g.lane), hit: null, holding: false, dropped: false}))
+      .filter(g => { const k = g.lane + ':' + Math.round(g.t * 200); return seen[k] ? false : (seen[k] = 1); });
+    linkChords(gems);
     const byLane = Array.from({length: D.lanes}, () => []);
     gems.forEach(g => byLane[Math.min(D.lanes - 1, g.lane)].push(g));
     const phrases = {};
@@ -519,7 +522,7 @@ function playCH() {
   });
   for (const n in ch.buffers) if (!owned.has(n)) startBuf(ch.buffers[n], back);
   G = {ch: true, noBeats: true, spb: .5, T0, players: ps, back, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
-       time: perf => S.ctxNow(perf) - T0 - (s.offset || 0)};
+       time: perf => smoothNow(perf) - T0 - (s.offset || 0)};
   $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
   $('g-pause').hidden = true; $('g-board').hidden = true;
@@ -729,6 +732,7 @@ function renderSongs() {
     txt.append(t, sp);
     b.append(cover(s), txt, em); li.append(b); list.append(li);
   });
+  list.querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'});
 }
 let searchTimer = null;
 $('s-q').addEventListener('input', e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { query = e.target.value; renderSongs(); }, 90); });
@@ -915,6 +919,7 @@ function makePlayer(k, c, a, layout) {
   bus.connect(S.out);
   const dest = part === 'drums' ? bus : inst.id === 'guitar' ? S.drive(bus, .55).input : inst.synth === 'triangle' ? S.tri(bus) : bus;
   const theremin = part !== 'drums' && inst.synth === 'theremin' ? S.theremin(bus) : null;
+  linkChords(gems);
   const byLane = Array.from({length: D.lanes}, () => []);
   gems.forEach(g => byLane[g.lane].push(g));
   const phrases = {};
@@ -967,7 +972,7 @@ function play(delay = .4, runId = null) {
   if (!has('drums')) tracks.push({ev: a.drums, i: 0, fn: (e, when) => S.pad(e.p, e.v, when, back)});
   if (!has('lead')) tracks.push({ev: a.lead, i: 0, fn: (e, when) => { for (const m of e.n) S.note(gtr, m, .6, when, e.d * spb, amp.input); }});
 
-  G = {a, spb, T0, players: ps, back, tracks, runId, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => S.ctxNow(perf) - T0};
+  G = {a, spb, T0, players: ps, back, tracks, runId, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => smoothNow(perf) - T0};
   G.timer = setInterval(schedule, 25);
   schedule();
   const s = LIST[songIdx];
@@ -996,6 +1001,7 @@ function schedule() {
 }
 
 function stopRun() {
+  clockOff = null;
   if (!G) return;
   clearInterval(G.timer);
   if (G.video) {
@@ -1015,6 +1021,24 @@ function stopRun() {
 }
 
 const songTime = perf => G.time(perf);
+// The audio clock as heard, smoothed: getOutputTimestamp moves in small steps, which made the notes shake.
+// Frames and key presses read the same smoothed clock, so judging stays fair; a big jump (pause, seek) snaps.
+let clockOff = null;
+function smoothNow(perf) {
+  const off = S.ctxNow(perf) - perf / 1000;
+  if (clockOff === null || Math.abs(off - clockOff) > .05) clockOff = off; else clockOff += (off - clockOff) * .03;
+  return perf / 1000 + clockOff;
+}
+// Notes of one chord know each other, so a slightly late finger still counts (gems are in time order)
+function linkChords(gems) {
+  for (let i = 0; i < gems.length;) {
+    let j = i + 1;
+    while (j < gems.length && gems[j].t - gems[i].t < .03) j++;
+    if (j - i > 1) { const c = gems.slice(i, j); c.forEach(g => { g.chord = c; }); }
+    i = j;
+  }
+}
+const winFor = g => (g.chord && g.chord.some(o => o !== g && o.hit && o.hit !== 'miss') ? WIN.good + CHORD_GRACE : WIN.good);
 const mult = p => Math.min(4, 1 + Math.floor(p.stats.combo / 10)) * (p.surgeOn ? 2 : 1);
 function mute(p) { if (p.muted) return; p.muted = true; if (G.video) G.yt?.setVolume?.(30); else p.bus.gain.setTargetAtTime(0, ac.currentTime, .012); }   // a video can't lose one part, so it dips
 function unmute(p) { if (!p.muted || p.failed) return; p.muted = false; if (G.video) G.yt?.setVolume?.(100); else p.bus.gain.setTargetAtTime(1, ac.currentTime, .004); }
@@ -1034,7 +1058,7 @@ function press(p, lane, perf) {
   let g = null;
   for (let j = p.ptr[lane]; j < L.length && L[j].t <= t + WIN.good; j++) {
     const c = L[j];
-    if (!c.hit && Math.abs(c.t - t) <= WIN.good && (!g || Math.abs(c.t - t) < Math.abs(g.t - t))) g = c;
+    if (!c.hit && Math.abs(c.t - t) <= winFor(c) && (!g || Math.abs(c.t - t) < Math.abs(g.t - t))) g = c;
   }
   if (!g) {                                          // a press with nothing to hit
     fx(p, {kind: 'bad', lane});
@@ -1045,7 +1069,7 @@ function press(p, lane, perf) {
   }
   unmute(p);                                         // sound first: the part is already scheduled
   const err = Math.abs(g.t - t), st = p.stats;
-  g.hit = err <= WIN.perfect ? 'perfect' : err <= WIN.great ? 'great' : 'good';
+  g.hit = err <= WIN.perfect ? 'perfect' : err <= WIN.great ? 'great' : 'good';   // includes chord grace
   st[g.hit]++;
   st.combo++;
   st.max = Math.max(st.max, st.combo);
@@ -1302,17 +1326,21 @@ $('t-full').addEventListener('click', async () => {
 });
 const fx = (p, o) => { (p.fx ||= []).push({...o, t0: performance.now()}); if (p.fx.length > 40) p.fx.shift(); };
 
+const FRAME_MS = 1000 / 45;   // a steady 45 frames per second
 function frame() {
   if (!G || G.paused) return;
+  const now = performance.now();
+  if (G.nextFrame && now < G.nextFrame - 2) { requestAnimationFrame(frame); return; }
+  G.nextFrame = (G.nextFrame && now - G.nextFrame < 60 ? G.nextFrame : now) + FRAME_MS;
   if (G.video) pollVideo();
-  const now = performance.now(), t = songTime(now), dt = Math.max(0, Math.min(.1, t - G.lastT));
+  const t = songTime(now), dt = Math.max(0, Math.min(.1, t - G.lastT));
   G.lastT = t;
   const noFail = $('d-nofail').checked;   // can't-lose mode: the crowd meter never ends the song
   for (const p of G.players) {
     if (p.failed) continue;
     const st = p.stats;
     p.byLane.forEach((L, l) => {                     // notes that slid past the line are misses
-      while (p.ptr[l] < L.length && (L[p.ptr[l]].hit || L[p.ptr[l]].t < t - WIN.good)) {
+      while (p.ptr[l] < L.length && (L[p.ptr[l]].hit || L[p.ptr[l]].t < t - winFor(L[p.ptr[l]]))) {
         const g = L[p.ptr[l]];
         if (!g.hit) {
           fx(p, {kind: 'bad', lane: l});
@@ -1421,19 +1449,31 @@ function stage(t, e, boost) {
 }
 
 function gem(x, y, rx, ry, lane, star, miss, s) {
-  g2.fillStyle = 'rgba(0,0,0,.45)';
-  g2.beginPath(); g2.ellipse(x, y + ry * .5, rx * 1.05, ry * .95, 0, 0, Math.PI * 2); g2.fill();
-  const body = g2.createRadialGradient(x - rx * .3, y - ry * .6, rx * .1, x, y, rx * 1.1);
+  const dep = ry * .55, c = miss ? '#4a4447' : star ? '#f4ecd2' : COLORS[lane], dk = miss ? '#221f21' : star ? '#9a7a35' : DARK[lane];
+  if (!miss) {                                             // glow under the note
+    g2.globalCompositeOperation = 'lighter';
+    const halo = g2.createRadialGradient(x, y + dep * .5, 0, x, y + dep * .5, rx * 1.7);
+    halo.addColorStop(0, hexA(star ? '#ffffff' : c, .32)); halo.addColorStop(1, 'rgba(0,0,0,0)');
+    g2.fillStyle = halo; g2.beginPath(); g2.ellipse(x, y + dep * .5, rx * 1.7, ry * 1.7, 0, 0, Math.PI * 2); g2.fill();
+    g2.globalCompositeOperation = 'source-over';
+  }
+  g2.fillStyle = 'rgba(0,0,0,.5)';                         // shadow on the highway
+  g2.beginPath(); g2.ellipse(x, y + dep + ry * .25, rx * 1.02, ry * .8, 0, 0, Math.PI * 2); g2.fill();
+  const side = g2.createLinearGradient(x - rx, 0, x + rx, 0);   // the puck's side band
+  side.addColorStop(0, dk); side.addColorStop(.45, c); side.addColorStop(1, dk);
+  g2.fillStyle = side;
+  g2.beginPath(); g2.ellipse(x, y + dep, rx, ry, 0, 0, Math.PI); g2.lineTo(x - rx, y); g2.ellipse(x, y, rx, ry, 0, Math.PI, 0, true); g2.closePath(); g2.fill();
+  const body = g2.createRadialGradient(x - rx * .3, y - ry * .5, rx * .08, x, y, rx * 1.05);
   if (miss) { body.addColorStop(0, '#6a6468'); body.addColorStop(1, '#2a2629'); }
   else if (star) { body.addColorStop(0, '#ffffff'); body.addColorStop(.6, '#f4ecd2'); body.addColorStop(1, '#c9a75a'); }
-  else { body.addColorStop(0, LIGHT[lane]); body.addColorStop(.55, COLORS[lane]); body.addColorStop(1, DARK[lane]); }
+  else { body.addColorStop(0, LIGHT[lane]); body.addColorStop(.5, COLORS[lane]); body.addColorStop(1, DARK[lane]); }
   g2.fillStyle = body;
   g2.beginPath(); g2.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); g2.fill();
-  g2.strokeStyle = miss ? '#4a4447' : star ? COLORS[lane] : 'rgba(255,255,255,.75)';
+  g2.strokeStyle = miss ? '#4a4447' : star ? COLORS[lane] : 'rgba(255,255,255,.85)';
   g2.lineWidth = Math.max(1.5, (star ? 4 : 2.5) * s);
-  g2.beginPath(); g2.ellipse(x, y, rx * (star ? .82 : .96), ry * (star ? .82 : .96), 0, 0, Math.PI * 2); g2.stroke();
-  g2.fillStyle = 'rgba(255,255,255,.6)';
-  g2.beginPath(); g2.ellipse(x - rx * .1, y - ry * .38, rx * .5, ry * .22, 0, 0, Math.PI * 2); g2.fill();
+  g2.beginPath(); g2.ellipse(x, y, rx * (star ? .8 : .97), ry * (star ? .8 : .97), 0, 0, Math.PI * 2); g2.stroke();
+  g2.fillStyle = 'rgba(255,255,255,.55)';                  // gloss
+  g2.beginPath(); g2.ellipse(x - rx * .12, y - ry * .4, rx * .55, ry * .24, 0, 0, Math.PI * 2); g2.fill();
   if (star && !miss && !REDUCED) {                         // a twinkle on Boost-phrase notes
     const k = (performance.now() / 300) % (Math.PI * 2), r = rx * .55;
     g2.save(); g2.translate(x + rx * .55, y - ry * .7); g2.rotate(k); g2.fillStyle = 'rgba(255,255,255,.9)';
@@ -1444,8 +1484,8 @@ function gem(x, y, rx, ry, lane, star, miss, s) {
 }
 
 function highway(p, t, vx, vw, e) {
-  const L = p.D.lanes, travel = p.D.travel, yHit = H * .8, yTop = H * .12, F = 3;
-  const wb = Math.min(vw * .6, L * 120), cx = vx + vw / 2, yv = (yTop * (1 + F) - yHit) / F;
+  const L = p.D.lanes, travel = p.D.travel, yHit = H * .82, yTop = H * .07, F = 3;
+  const wb = Math.min(vw * .62, L * 150, H * 1.05), cx = vx + vw / 2, yv = (yTop * (1 + F) - yHit) / F;
   const Sz = z => 1 / (1 + F * z), Y = z => yv + (yHit - yv) * Sz(z);
   const X = (lane, z) => cx + (lane + .5 - L / 2) * (wb / L) * Sz(z);
   const E = (edge, z) => cx + (edge - L / 2) * (wb / L) * Sz(z);
@@ -1459,8 +1499,12 @@ function highway(p, t, vx, vw, e) {
   const quad = (e0, e1, za, zb) => { g2.beginPath(); g2.moveTo(E(e0, za), Y(za)); g2.lineTo(E(e1, za), Y(za)); g2.lineTo(E(e1, zb), Y(zb)); g2.lineTo(E(e0, zb), Y(zb)); g2.closePath(); };
   quad(0, L, z0, 1);
   const hw = g2.createLinearGradient(0, Y(1), 0, Y(z0));
-  hw.addColorStop(0, 'rgba(12,10,14,.82)'); hw.addColorStop(1, p.surgeOn ? 'rgba(15,58,54,.9)' : 'rgba(34,26,38,.9)');
+  hw.addColorStop(0, 'rgba(8,6,10,.9)'); hw.addColorStop(.6, p.surgeOn ? 'rgba(10,40,38,.95)' : 'rgba(22,17,26,.95)'); hw.addColorStop(1, p.surgeOn ? 'rgba(16,64,60,.97)' : 'rgba(38,29,44,.97)');
   g2.fillStyle = hw; g2.fill();
+  quad(L * .3, L * .7, z0, 1);                               // soft sheen down the middle
+  const sheen = g2.createLinearGradient(E(L * .3, 0), 0, E(L * .7, 0), 0);
+  sheen.addColorStop(0, 'rgba(255,255,255,0)'); sheen.addColorStop(.5, `rgba(255,255,255,${.035 + .03 * e})`); sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  g2.fillStyle = sheen; g2.fill();
   for (let l = 0; l < L; l++) {
     quad(l + .04, l + .96, z0, .14);
     g2.fillStyle = hexA(COLORS[l], .07 + .25 * p.flash[l]); g2.fill();
@@ -1479,11 +1523,17 @@ function highway(p, t, vx, vw, e) {
     g2.strokeStyle = 'rgba(255,255,255,.07)'; g2.lineWidth = 1.5;
     g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
   }
+  quad(0, L, .72, 1);
+  const fog = g2.createLinearGradient(0, Y(1), 0, Y(.72));
+  fog.addColorStop(0, 'rgba(8,6,10,.95)'); fog.addColorStop(1, 'rgba(8,6,10,0)');
+  g2.fillStyle = fog; g2.fill();
   // rails glow in the multiplier's colour; flames at ×4; lightning during Boost
   for (const k of [0, L]) {
     g2.strokeStyle = hexA(rail, .22 + .3 * e); g2.lineWidth = 12;
     g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
-    g2.strokeStyle = rail; g2.lineWidth = 4;
+    g2.strokeStyle = rail; g2.lineWidth = 5;
+    g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
+    g2.strokeStyle = 'rgba(255,255,255,.55)'; g2.lineWidth = 1.5;   // chrome highlight on the rail
     g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
     if (p.surgeOn && !REDUCED) {
       g2.strokeStyle = 'rgba(200,255,250,.85)'; g2.lineWidth = 2; g2.beginPath();
@@ -1515,13 +1565,30 @@ function highway(p, t, vx, vw, e) {
       g2.globalCompositeOperation = 'source-over';
       p.flash[l] *= .86;
     }
-    if (p.pressed[l]) { g2.fillStyle = hexA(COLORS[l], .35); g2.beginPath(); g2.ellipse(x, y, rx * 1.35, rx * .7, 0, 0, Math.PI * 2); g2.fill(); }
-    const tg = g2.createRadialGradient(x, y - rx * .2, 2, x, y, rx);
-    if (p.pressed[l]) { tg.addColorStop(0, LIGHT[l]); tg.addColorStop(1, COLORS[l]); } else { tg.addColorStop(0, '#2a2330'); tg.addColorStop(1, '#100c13'); }
-    g2.fillStyle = tg; g2.strokeStyle = COLORS[l]; g2.lineWidth = 5;
-    g2.beginPath(); g2.ellipse(x, y, rx, rx * .5, 0, 0, Math.PI * 2); g2.fill(); g2.stroke();
-    g2.fillStyle = p.pressed[l] ? '#efe9e1' : '#a89f95';
-    g2.fillText(p.layout.letters[l], x, y + rx * .5 + 22);
+    const down = p.pressed[l] ? rx * .1 : 0, dep = rx * .22;
+    if (p.pressed[l]) {
+      g2.globalCompositeOperation = 'lighter';
+      const halo = g2.createRadialGradient(x, y, 0, x, y, rx * 1.8);
+      halo.addColorStop(0, hexA(COLORS[l], .55)); halo.addColorStop(1, 'rgba(0,0,0,0)');
+      g2.fillStyle = halo; g2.beginPath(); g2.ellipse(x, y, rx * 1.8, rx * .95, 0, 0, Math.PI * 2); g2.fill();
+      g2.globalCompositeOperation = 'source-over';
+    }
+    g2.fillStyle = '#0a080b';                                // housing under the button
+    g2.beginPath(); g2.ellipse(x, y + dep, rx * 1.12, rx * .58, 0, 0, Math.PI * 2); g2.fill();
+    const rim = g2.createLinearGradient(x - rx, 0, x + rx, 0);
+    rim.addColorStop(0, DARK[l]); rim.addColorStop(.5, COLORS[l]); rim.addColorStop(1, DARK[l]);
+    g2.fillStyle = rim; g2.beginPath(); g2.ellipse(x, y + down + dep * .55, rx * 1.04, rx * .54, 0, 0, Math.PI * 2); g2.fill();
+    const tg = g2.createRadialGradient(x, y + down - rx * .2, 2, x, y + down, rx);
+    if (p.pressed[l]) { tg.addColorStop(0, '#ffffff'); tg.addColorStop(.35, LIGHT[l]); tg.addColorStop(1, COLORS[l]); } else { tg.addColorStop(0, '#3a3140'); tg.addColorStop(1, '#120e15'); }
+    g2.fillStyle = tg; g2.strokeStyle = COLORS[l]; g2.lineWidth = 4;
+    g2.beginPath(); g2.ellipse(x, y + down, rx * .9, rx * .45, 0, 0, Math.PI * 2); g2.fill(); g2.stroke();
+    g2.strokeStyle = 'rgba(255,255,255,.3)'; g2.lineWidth = 1.5;
+    g2.beginPath(); g2.ellipse(x, y + down - 1, rx * .62, rx * .28, 0, Math.PI * 1.1, Math.PI * 1.9); g2.stroke();
+    const kl = p.layout.letters[l], kw = Math.max(26, g2.measureText(kl).width + 16), ky = y + rx * .5 + 26;
+    g2.fillStyle = p.pressed[l] ? COLORS[l] : 'rgba(20,16,22,.85)'; g2.strokeStyle = hexA(COLORS[l], .6); g2.lineWidth = 1.5;
+    g2.beginPath(); g2.roundRect(x - kw / 2, ky - 12, kw, 24, 7); g2.fill(); g2.stroke();
+    g2.fillStyle = p.pressed[l] ? '#141014' : '#efe9e1';
+    g2.fillText(kl, x, ky + 1);
   }
 
   // notes: holds first, then chord bars, then gems far to near
@@ -1560,7 +1627,7 @@ function highway(p, t, vx, vw, e) {
   for (let k = lastI - 1; k >= p.vis; k--) {
     const g = gems[k], z = zt(g.t);
     if (z < z0 || (g.hit && g.hit !== 'miss')) continue;
-    const rx = wb / L * .36 * Sz(z);
+    const rx = wb / L * .38 * Sz(z);
     gem(X(g.lane, z), Y(z), rx, rx * .52, g.lane, g.surge !== null, g.hit === 'miss', Sz(z));
   }
 
@@ -1605,41 +1672,67 @@ function highway(p, t, vx, vw, e) {
 
 // Score, multiplier, streak and stars to the left of the highway; Boost and crowd meters to the right
 function playerHud(p, t, vx, vw, baseMult) {
-  const {cx, wb} = p.geo, left = Math.max(vx + 80, cx - wb / 2 - 22), right = Math.min(vx + vw - (TOUCH ? 170 : 96), cx + wb / 2 + 26)   /* on touch screens, clear of the Boost button */, base = H * .78, st = p.stats;
+  const {cx, wb} = p.geo, st = p.stats;
   const m = mult(p), ring = m >= (p.surgeOn ? 8 : 4) ? 1 : (st.combo % 10) / 10, mc = p.surgeOn ? '#56d6c9' : MULT_COL[baseMult - 1];
   p.shown = (p.shown || 0) + (st.score - (p.shown || 0)) * .25;   // the score rolls up
   if (G.players.length > 1) {
     g2.fillStyle = '#efe9e1'; g2.font = '700 15px Figtree, sans-serif'; g2.textAlign = 'center';
-    g2.fillText(`Player ${p.k + 1} · ${p.inst.title} · ${p.D.label}`, cx, H * .07);
+    g2.fillText(`Player ${p.k + 1} · ${p.inst.title} · ${p.D.label}`, cx, H * .035);
   }
-  g2.textAlign = 'right'; g2.textBaseline = 'alphabetic';
-  g2.fillStyle = '#efe9e1'; g2.font = `800 ${Math.round(Math.min(36, vw / 20))}px Figtree, sans-serif`;
-  g2.fillText(Math.floor(p.shown).toLocaleString(), left, base - 124);
-  const mx = left - 36, my = base - 66;
-  g2.fillStyle = '#141113'; g2.beginPath(); g2.arc(mx, my, 31, 0, Math.PI * 2); g2.fill();
+  const glass = (x, y, w, h) => {                            // a dark glass card with a gold edge
+    const gr = g2.createLinearGradient(0, y, 0, y + h);
+    gr.addColorStop(0, 'rgba(32,25,30,.82)'); gr.addColorStop(1, 'rgba(12,9,12,.86)');
+    g2.fillStyle = gr; g2.beginPath(); g2.roundRect(x, y, w, h, 16); g2.fill();
+    g2.strokeStyle = 'rgba(216,180,108,.35)'; g2.lineWidth = 1.5; g2.stroke();
+    g2.strokeStyle = 'rgba(255,255,255,.08)'; g2.beginPath(); g2.moveTo(x + 16, y + 1.5); g2.lineTo(x + w - 16, y + 1.5); g2.stroke();
+  };
+  // score card, left of the highway (scaled down when space is tight)
+  const roomL = cx - wb / 2 - vx - 24, scL = Math.max(.5, Math.min(1, roomL / 200, H * .42 / 232));   // fits short phone screens too
+  g2.save(); g2.translate(cx - wb / 2 - 22 - 190 * scL, H * .44); g2.scale(scL, scL);
+  glass(0, 0, 190, 232);
+  g2.textAlign = 'left'; g2.textBaseline = 'alphabetic';
+  g2.fillStyle = '#a89f95'; g2.font = '700 12px Figtree, sans-serif'; g2.fillText('SCORE', 18, 28);
+  g2.fillStyle = '#efe9e1'; g2.font = '800 34px Figtree, sans-serif'; g2.fillText(Math.floor(p.shown).toLocaleString(), 18, 64, 156);
+  const mx = 52, my = 124;
+  if (m > 1) { g2.fillStyle = hexA(mc, .18); g2.beginPath(); g2.arc(mx, my, 44, 0, Math.PI * 2); g2.fill(); }
+  g2.fillStyle = '#100c10'; g2.beginPath(); g2.arc(mx, my, 31, 0, Math.PI * 2); g2.fill();
   g2.strokeStyle = '#2a2427'; g2.lineWidth = 7; g2.beginPath(); g2.arc(mx, my, 36, 0, Math.PI * 2); g2.stroke();
-  g2.strokeStyle = mc; g2.beginPath(); g2.arc(mx, my, 36, -Math.PI / 2, -Math.PI / 2 + ring * Math.PI * 2); g2.stroke();
-  if (m > 1) { g2.strokeStyle = hexA(mc, .3); g2.lineWidth = 14; g2.beginPath(); g2.arc(mx, my, 40, 0, Math.PI * 2); g2.stroke(); }
+  g2.strokeStyle = mc; g2.lineCap = 'round'; g2.beginPath(); g2.arc(mx, my, 36, -Math.PI / 2, -Math.PI / 2 + ring * Math.PI * 2); g2.stroke(); g2.lineCap = 'butt';
   g2.fillStyle = m > 1 ? mc : '#efe9e1'; g2.font = '800 24px Figtree, sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle';
   g2.fillText('×' + m, mx, my);
-  g2.textAlign = 'right'; g2.textBaseline = 'alphabetic'; g2.font = '700 15px Figtree, sans-serif'; g2.fillStyle = mc;
-  if (st.combo >= 10) g2.fillText(`${st.combo} streak`, left, base - 10);
-  g2.fillStyle = '#d8b46c'; g2.font = '20px Figtree, sans-serif';
-  g2.fillText(starText(starCount(p)), left, base + 18);
-  // meters
-  const bh = Math.min(210, H * .3), by = base - bh;
-  [['Boost', p.surge, '#56d6c9', '#c9fff8'], ['Crowd', p.crowd, ...(p.crowd < .33 ? ['#e5484d', '#ff9a9e'] : p.crowd < .66 ? ['#f2c94c', '#fff0b3'] : ['#3fbf6f', '#b7f5cd'])]].forEach(([label, v, c0, c1], k) => {
-    const x = right + k * 46;
-    g2.fillStyle = '#211b22'; g2.beginPath(); g2.roundRect(x, by, 18, bh, 9); g2.fill();
+  g2.textAlign = 'left'; g2.fillStyle = '#a89f95'; g2.font = '700 12px Figtree, sans-serif'; g2.fillText('STREAK', 100, my - 14);
+  g2.fillStyle = st.combo >= 10 ? mc : '#efe9e1'; g2.font = '800 26px Figtree, sans-serif'; g2.fillText(String(st.combo), 100, my + 12);
+  const sc = starCount(p);                                   // five stars, earned ones lit
+  for (let i = 0; i < 5; i++) {
+    const sx = 26 + i * 34, sy = 200, on = i < sc;
+    g2.save(); g2.translate(sx, sy);
+    if (on) { g2.fillStyle = 'rgba(255,209,102,.16)'; g2.beginPath(); g2.arc(0, 0, 17, 0, Math.PI * 2); g2.fill(); }
+    g2.beginPath();
+    for (let j = 0; j < 10; j++) { const rr = j % 2 ? 5.5 : 13, a = -Math.PI / 2 + j * Math.PI / 5; g2.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+    g2.closePath(); g2.fillStyle = on ? '#ffd166' : '#2c2529'; g2.fill();
+    g2.restore();
+  }
+  g2.restore();
+  // Boost and Crowd meters, right of the highway, in their own card (kept clear of the touch Boost button)
+  const roomR = vx + vw - (cx + wb / 2) - 24, scR = Math.max(.5, Math.min(1, roomR / 144, H * .5 / 286)), mh = 230, by0 = 18;
+  g2.save(); g2.translate(cx + wb / 2 + 22, H * (TOUCH ? .2 : .36)); g2.scale(scR, scR);
+  glass(0, 0, 132, mh + 56);
+  [['BOOST', p.surge, '#56d6c9', '#c9fff8'], ['CROWD', p.crowd, ...(p.crowd < .33 ? ['#e5484d', '#ff9a9e'] : p.crowd < .66 ? ['#f2c94c', '#fff0b3'] : ['#3fbf6f', '#b7f5cd'])]].forEach(([label, v, c0, c1], k) => {
+    const x = 26 + k * 56, by = 18, bh = mh - 6;
+    g2.fillStyle = '#0c090c'; g2.beginPath(); g2.roundRect(x, by, 24, bh, 12); g2.fill();
+    for (let q = 1; q < 4; q++) { g2.fillStyle = 'rgba(255,255,255,.08)'; g2.fillRect(x + 4, by + bh * q / 4, 16, 1.5); }
     const gr = g2.createLinearGradient(0, by + bh, 0, by); gr.addColorStop(0, c0); gr.addColorStop(1, c1);
-    g2.fillStyle = gr; g2.beginPath(); g2.roundRect(x, by + bh * (1 - v), 18, Math.max(0, bh * v), 9); g2.fill();
+    g2.fillStyle = hexA(c0, .18 * v); g2.beginPath(); g2.roundRect(x - 5, by + bh * (1 - v) - 5, 34, Math.max(0, bh * v) + 10, 16); g2.fill();
+    g2.fillStyle = gr; g2.beginPath(); g2.roundRect(x, by + bh * (1 - v), 24, Math.max(0, bh * v), 12); g2.fill();
     if (k === 0 && p.surge >= .5 && !p.surgeOn) {
       g2.strokeStyle = `rgba(86,214,201,${.5 + .5 * Math.sin(performance.now() / 150)})`; g2.lineWidth = 3;
-      g2.beginPath(); g2.roundRect(x - 3, by - 3, 24, bh + 6, 11); g2.stroke();
-      g2.save(); g2.translate(x + 9, by - 14); g2.fillStyle = '#8fe8ff'; g2.font = '800 12px Figtree, sans-serif'; g2.textAlign = 'center'; g2.fillText(p.layout.surgeKey.toUpperCase(), 0, 0); g2.restore();
+      g2.beginPath(); g2.roundRect(x - 4, by - 4, 32, bh + 8, 15); g2.stroke();
     }
-    g2.save(); g2.translate(x + 9, base + 16); g2.fillStyle = '#a89f95'; g2.font = '12px Figtree, sans-serif'; g2.textAlign = 'center'; g2.fillText(label, 0, 0); g2.restore();
+    g2.fillStyle = '#a89f95'; g2.font = '700 11px Figtree, sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle';
+    g2.fillText(label, x + 12, by + bh + 20);
   });
+  if (p.surge >= .5 && !p.surgeOn) { g2.fillStyle = '#8fe8ff'; g2.font = '800 12px Figtree, sans-serif'; g2.fillText(p.layout.surgeKey.toUpperCase(), 38, by0 + mh + 34); }
+  g2.restore();
   // count-in, notices, failed
   g2.textAlign = 'center'; g2.textBaseline = 'middle';
   if (!G.video && !G.noBeats && t < COUNT * G.spb && t > 0) {
@@ -1673,6 +1766,7 @@ function topHud(t) {
 }
 
 // ---------- Endings ----------
+const grade = r => (r.p.failed ? 'F' : r.pct === 100 && r.st.over === 0 ? 'S' : r.pct >= 95 ? 'A' : r.pct >= 85 ? 'B' : r.pct >= 70 ? 'C' : 'D');
 function finish() {
   if (G.record) { stopRun(); menu(); return; }
   const s = G.video ? {title: G.v.title} : LIST[songIdx], ps = G.players;
@@ -1692,10 +1786,12 @@ function finish() {
   $('r-song').textContent = `${s.title}${solo ? ` · ${r0.p.D.label}${G.video ? '' : ' · ' + r0.p.inst.title}` : ''}`;
   $('r-players').innerHTML = rows.map(r => `<div class="r-card">
       ${solo ? '' : `<h4>Player ${r.p.k + 1}</h4><p class="r-sub">${r.p.inst.title} · ${r.p.D.label}</p>`}
-      <p class="r-stars">${r.p.failed ? 'Failed' : [...starText(r.stars)].map((c, i) => `<span style="animation-delay:${.25 + i * .18}s">${c}</span>`).join('')}</p>
+      <div class="r-grade g-${grade(r)}">${grade(r)}</div>
+      <p class="r-stars">${[...starText(r.p.failed ? 0 : r.stars)].map((c, i) => `<span style="animation-delay:${.25 + i * .18}s">${c}</span>`).join('')}</p>
       <p class="r-score">${r.score.toLocaleString()}${r.isBest ? ' · new best' : ''}</p>
+      <div class="r-bar" title="Perfect, great, good, missed">${[['perfect', r.st.perfect], ['great', r.st.great], ['good', r.st.good], ['miss', r.st.miss]].map(([k, v]) => `<i class="${k}" style="flex:${v}"></i>`).join('')}</div>
       <ul>${[['Notes hit', r.pct + '%'], ['Best streak', r.st.max], ['Perfect', r.st.perfect], ['Great', r.st.great], ['Good', r.st.good], ['Missed', r.st.miss], ['Extra presses', r.st.over], ['Boosts', r.st.surges]]
-        .map(([k, v]) => `<li>${k} <b>${v}</b></li>`).join('')}</ul></div>`).join('');
+        .map(([k, v]) => `<li><b>${v}</b>${k}</li>`).join('')}</ul></div>`).join('');
   if (mode === 'online' && room) {
     presence({st: 'done', score: r0.score, pct: r0.pct, stars: r0.stars});
     renderBoard($('r-board'));
@@ -1889,6 +1985,7 @@ async function playVideo(record) {
   stopRun();
   try { await loadYT(); } catch { vmsg(NO_YT); return; }
   const D = record ? DIFFS[3] : DIFFS[cfg[0].diff], gems = record ? [] : videoChart(v, cfg[0].diff);
+  linkChords(gems);
   const byLane = Array.from({length: D.lanes}, () => []);
   gems.forEach(g => byLane[g.lane].push(g));
   const phrases = {};
