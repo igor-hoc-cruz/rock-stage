@@ -101,7 +101,7 @@ function parseMidi(buf) {
   const ntr = u16(), div = u16();
   p += hl - 6;
   if (div & 0x8000) throw new Error('This MIDI file uses SMPTE timing, which is not supported.');
-  const tempos = [{tick: 0, us: 500000}], tracks = [];
+  const tempos = [{tick: 0, us: 500000}], tracks = [], sigs = [];
   for (let tr = 0; tr < ntr && p + 8 <= d.byteLength; tr++) {
     const id = str(4), len = u32(), end = Math.min(d.byteLength, p + len);
     if (id !== 'MTrk') { p = end; continue; }
@@ -113,6 +113,7 @@ function parseMidi(buf) {
       if (st & 0x80) p++; else st = run;                   // running status
       if (st === 0xFF) {
         const type = d.getUint8(p++), l = vlq();
+        if (type === 0x58 && l >= 2) sigs.push({tick, n: Math.max(1, Math.round(d.getUint8(p) * 4 / 2 ** d.getUint8(p + 1)))});
         if (type === 0x51 && l === 3) tempos.push({tick, us: (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2)});
         if (type === 0x03 && !name) { const q = p; name = str(l).replace(/[^\x20-\x7e -ɏ]/g, '').trim(); p = q; }
         p += l;
@@ -137,7 +138,7 @@ function parseMidi(buf) {
     return s + (tick - last) * us / div / 1e6;
   };
   const startUs = tempos.filter(t => t.tick === 0).pop().us;
-  return {tracks, sec, bpm: Math.round(6e7 / startUs)};
+  return {tracks, sec, bpm: Math.round(6e7 / startUs), div, sigs: sigs.sort((x, y) => x.tick - y.tick)};
 }
 // Split tracks into playable parts: melodic notes and drum-channel notes kept apart
 function midiParts(mid) {
@@ -208,6 +209,20 @@ const MID_TRACK = {'PART GUITAR': 'guitar', 'PART BASS': 'bass', 'PART DRUMS': '
 const PART_LABEL = {guitar: 'Guitar', bass: 'Bass', drums: 'Drums', rhythm: 'Rhythm guitar', keys: 'Keys'};
 const STEMS = {guitar: ['guitar'], bass: ['bass'], rhythm: ['rhythm'], keys: ['keys'], drums: ['drums', 'drums_1', 'drums_2', 'drums_3', 'drums_4', 'drums1', 'drums2', 'drums3', 'drums4']};
 
+// The beat lines of a chart, from its own tempo map: one per beat, bar = first beat of a measure
+function beatGrid(toSec, perBeat, sigs, endSec) {
+  const out = [];
+  let n = 4, inBar = 0, si = 0;
+  for (let tick = 0; out.length < 6000; tick += perBeat) {
+    while (si < sigs.length && sigs[si].tick <= tick) { n = sigs[si++].n || 4; inBar = 0; }
+    const t = toSec(tick);
+    if (t > endSec) break;
+    out.push({t, bar: inBar % n === 0});
+    inBar++;
+  }
+  return out;
+}
+const lastNote = parts => Math.max(0, ...Object.values(parts).flatMap(p => Object.values(p).flatMap(g => g.map(x => x.t + (x.tail || 0)))));
 function chParseChart(text) {
   const sec = {};
   let cur = null;
@@ -250,7 +265,9 @@ function chParseChart(text) {
     }
     if (out.length) (parts[part] ||= {})[diff] = out;
   }
-  return {name: meta.Name, artist: meta.Artist, offset: +meta.Offset || 0, parts, sp};
+  const sigs = (sec.SyncTrack || []).map(([t, v]) => { const f = v.split(/\s+/); return f[0] === 'TS' ? {tick: +t, n: Math.max(1, Math.round(+f[1] * 4 / 2 ** (+f[2] || 2)))} : null; })
+    .filter(Boolean).sort((a, b) => a.tick - b.tick);
+  return {name: meta.Name, artist: meta.Artist, offset: +meta.Offset || 0, parts, sp, beats: beatGrid(toSec, res, sigs, lastNote(parts) + 4)};
 }
 function chParseMid(buf) {
   const mid = parseMidi(buf), parts = {}, sp = {};
@@ -266,7 +283,7 @@ function chParseMid(buf) {
       }
     }
   }
-  return {parts, sp, offset: 0};
+  return {parts, sp, offset: 0, beats: beatGrid(mid.sec, mid.div, mid.sigs, lastNote(parts) + 4)};
 }
 const parseIni = text => {
   const o = {};
@@ -331,7 +348,8 @@ async function chFromFiles(files) {
   const artF = files.find(f => /^album\.(jpg|jpeg|png)$/i.test(f.name));
   const art = artF ? (artF.url || (artF instanceof Blob ? URL.createObjectURL(artF) : null)) : null;
   return {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
-          imported: true, art, ch: {parts, audio, buffers: null, duration: end + 3}};
+          imported: true, art, ch: {parts, audio, buffers: null, duration: end + 3,
+          beats: (data.beats || []).map(b => ({t: b.t + (data.offset || 0) + (+ini.delay || 0) / 1000, bar: b.bar}))}};
 }
 // A song listed from an index gets its chart the first time it is picked
 function chResolve(s) {
@@ -543,7 +561,7 @@ function playCH() {
     };
   });
   for (const n in ch.buffers) if (!owned.has(n)) startBuf(ch.buffers[n], back);
-  G = {ch: true, noBeats: true, spb: .5, T0, players: ps, back, backBase: 1, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
+  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: 1, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
        time: perf => smoothNow(perf) - T0 - (s.offset || 0)};
   $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
@@ -656,7 +674,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, back: G.back?.gain.value, out: OUT.gain.value}};
+window.RockStage = {chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
@@ -1571,16 +1589,29 @@ function highway(p, t, vx, vw, e) {
     quad(l + .04, l + .96, z0, .14);
     g2.fillStyle = hexA(COLORS[l], .07 + .25 * p.flash[l]); g2.fill();
   }
-  const step = G.noBeats || G.video ? .5 : G.spb, beat0 = Math.ceil((t - .2 * travel) / step);
-  for (let b = beat0; ; b++) {
-    const z = zt(b * step);
-    if (z > 1) break;
-    if (z < z0) continue;
-    const bar = !G.noBeats && !G.video && (b - COUNT) % 4 === 0;
-    g2.strokeStyle = bar ? 'rgba(255,255,255,.32)' : 'rgba(255,255,255,.1)';
-    g2.lineWidth = (bar ? 3 : 1.5) * Sz(z);
-    g2.beginPath(); g2.moveTo(E(0, z), Y(z)); g2.lineTo(E(L, z), Y(z)); g2.stroke();
+  // beat lines: a soft glow under a crisp core, a little brighter on the first beat of a bar
+  // and for a moment as they cross the strike line, so the eye feels the pulse without chasing it
+  const beatLine = (z, bar) => {
+    if (z > 1 || z < z0) return;
+    const near = Math.max(0, 1 - Math.abs(z) / .06), k = Sz(z), x0 = E(.02, z), x1 = E(L - .02, z), y = Y(z);
+    g2.strokeStyle = `rgba(255,244,220,${(bar ? .11 : .08) + .05 * near})`; g2.lineWidth = (bar ? 9 : 7) * k;
+    g2.beginPath(); g2.moveTo(x0, y); g2.lineTo(x1, y); g2.stroke();
+    g2.strokeStyle = `rgba(255,248,232,${(bar ? .58 : .42) + .2 * near})`; g2.lineWidth = Math.max(1, (bar ? 2.8 : 2) * k);
+    g2.beginPath(); g2.moveTo(x0, y); g2.lineTo(x1, y); g2.stroke();
+  };
+  g2.lineCap = 'round';
+  if (G.beats?.length) {                                     // Clone Hero songs: the chart's own tempo map
+    const from = t + z0 * travel;
+    let i = G.beatPtr || 0;
+    while (i > 0 && G.beats[i - 1].t >= from) i--;
+    while (i < G.beats.length && G.beats[i].t < from) i++;
+    G.beatPtr = i;
+    for (; i < G.beats.length && zt(G.beats[i].t) <= 1; i++) beatLine(zt(G.beats[i].t), G.beats[i].bar);
+  } else {
+    const step = G.noBeats || G.video ? .5 : G.spb, beat0 = Math.ceil((t + z0 * travel) / step);
+    for (let b = beat0; zt(b * step) <= 1; b++) beatLine(zt(b * step), !G.noBeats && !G.video && (b - COUNT) % 4 === 0);
   }
+  g2.lineCap = 'butt';
   for (let k = 1; k < L; k++) {
     g2.strokeStyle = 'rgba(255,255,255,.07)'; g2.lineWidth = 1.5;
     g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
