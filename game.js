@@ -716,6 +716,7 @@ function menu() {
   view('g-menu');
   $('g-title').textContent = 'Rock stage';
   renderSongs();
+  $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'});   // back from a song: show where you were
   detail();
   loadWatch();
   presence({st: 'lobby'});
@@ -736,7 +737,7 @@ function cover(s, big) {
   return el;
 }
 // Search and sort only change what the list shows; LIST keeps its order (song numbers stay valid)
-let query = '', sortBy = load('rock-sort', 'default');
+let query = '', sortBy = load('rock-sort2', 'band');   // Band A–Z unless the player picks another order
 function visibleOrder() {
   const q = query.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const text = s => (s.band + ' ' + s.title).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -772,12 +773,11 @@ function renderSongs() {
     txt.append(t, sp);
     b.append(cover(s), txt, em); li.append(b); list.append(li);
   });
-  list.querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'});
 }
 let searchTimer = null;
 $('s-q').addEventListener('input', e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { query = e.target.value; renderSongs(); }, 90); });
 $('s-sort').value = sortBy;
-$('s-sort').addEventListener('change', e => { sortBy = e.target.value; save('rock-sort', sortBy); renderSongs(); $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'}); });
+$('s-sort').addEventListener('change', e => { sortBy = e.target.value; save('rock-sort2', sortBy); renderSongs(); $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'}); });
 // move to the next or previous song among those shown
 function stepSong(dir) {
   const order = visibleOrder();
