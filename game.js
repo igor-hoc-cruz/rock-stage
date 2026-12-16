@@ -1326,7 +1326,7 @@ $('t-full').addEventListener('click', async () => {
 });
 const fx = (p, o) => { (p.fx ||= []).push({...o, t0: performance.now()}); if (p.fx.length > 40) p.fx.shift(); };
 
-const FRAME_MS = 1000 / 45;   // a steady 45 frames per second
+const FRAME_MS = 1000 / 120;   // a steady 120 frames per second
 function frame() {
   if (!G || G.paused) return;
   const now = performance.now();
