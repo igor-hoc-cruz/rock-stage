@@ -382,15 +382,25 @@ const power = b => {
   }
   return n ? sum / n : 0;
 };
-// Decode the song's audio once, when it is first picked (a stem that won't decode is skipped)
+// Decode the song's audio once, when it is first picked. Each stem is tried 3 times, 3 stems at a time (GitHub
+// refuses bursts of big downloads, and 7 decodes at once can run out of memory); if a stem still fails the song
+// is not played with half its band missing: s.ch.missing names them and picking the song again retries.
 function chDecode(s) {
   if (s.ch.decoding) return s.ch.decoding;
   // decoded stems take a lot of memory (around half a gigabyte for a multitrack song): keep only this one
   for (const o of LIST) if (o !== s && o.ch && o.ch.buffers && !(G && G.ch)) { o.ch.buffers = null; o.ch.decoding = null; }
-  s.ch.decoding = Promise.all(Object.entries(s.ch.audio).map(async ([n, f]) => {
-    try { return [n, await ac.decodeAudioData(await f.arrayBuffer())]; } catch { return null; }
-  })).then(list => {
-    const ok = list.filter(Boolean);
+  const queue = Object.entries(s.ch.audio), list = [];
+  const one = async ([n, f]) => {
+    for (let i = 0; i < 3; i++) {
+      try { return [n, await ac.decodeAudioData(await f.arrayBuffer())]; } catch { await new Promise(r => setTimeout(r, 800 * (i + 1))); }
+    }
+    return [n, null];
+  };
+  const worker = async () => { while (queue.length) list.push(await one(queue.shift())); };
+  s.ch.decoding = Promise.all([worker(), worker(), worker()]).then(() => {
+    const ok = list.filter(([, b]) => b);
+    s.ch.missing = list.filter(([, b]) => !b).map(([n]) => n);
+    if (s.ch.missing.length) { s.ch.decoding = null; if (!ok.length) s.ch.error = true; return; }
     s.ch.buffers = Object.fromEntries(ok);
     s.ch.lvl = Object.fromEntries(ok.map(([n, b]) => [n, power(b)]));
     if (!ok.length) s.ch.error = true;
@@ -893,9 +903,11 @@ function loadWatch() {
     $('d-load').textContent = sel.ch.buffers ? '' : 'Loading the song’s audio…';
     chDecode(sel).then(() => {
       if (LIST[songIdx] !== sel) return;
-      $('d-play').disabled = !!sel.ch.error;
-      $('d-load').textContent = sel.ch.error ? 'This browser can’t play the song’s audio files (try Chrome or Edge).' : '';
-      detail();
+      const miss = sel.ch.missing || [];
+      $('d-play').disabled = !!sel.ch.error || !sel.ch.buffers;
+      $('d-load').textContent = sel.ch.error ? 'This browser can’t play the song’s audio files (try Chrome or Edge).'
+        : miss.length ? `Some of this song’s tracks didn’t load (${miss.join(', ')}). Pick the song again to retry.` : '';
+      if (sel.ch.buffers) detail();   // a failed load waits for the player to pick the song again
     });
     return;
   }
