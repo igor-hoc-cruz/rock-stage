@@ -8,8 +8,8 @@
   - Held notes, chords, a multiplier up to x4, a Surge meter (x2), a crowd meter,
     stars and best scores.
   - Multiplayer: two players on one keyboard (split screen), or online versus
-    in a room with a code, with a live scoreboard (when opened as a shared
-    Claude artifact, through the `room` capability).
+    for up to 4 in a room with a code, with a live scoreboard (direct browser-to-
+    browser connections; inside a shared Claude artifact, Claude's `room`).
 
   Timing: the band and every player's part are scheduled on the audio clock; a hit
   is judged on the key event's own timestamp mapped to that clock (as heard), so
@@ -562,11 +562,11 @@ for (const id of ['c-folder', 'c-files']) {
   $(id).addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) chImport(files); });
 }
 
-function playCH() {
+function playCH(delay = 1.5, runId = null) {
   stopRun();
   const s = LIST[songIdx], ch = s.ch;
   S.resume();
-  const layouts = layoutsFor(mode), T0 = ac.currentTime + 1.5, owned = new Set(), sources = [];
+  const layouts = layoutsFor(mode), T0 = ac.currentTime + Math.max(.4, delay), owned = new Set(), sources = [];
   const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.connect(dest); src.start(T0); sources.push(src); };
   const back = ac.createGain();
   back.connect(OUT);
@@ -606,13 +606,14 @@ function playCH() {
   const norm = total > 1e-7 ? Math.min(2.5, Math.max(.6, Math.sqrt(10 ** -1.08 / total))) : 1;
   for (const p of ps) p.lvl.gain.value = norm * p.trim;
   back.gain.value = norm * MIX.beat / 100;
-  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId: null, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
+  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
        time: perf => smoothNow(perf) - T0 - (s.offset || 0)};
   $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
-  $('g-pause').hidden = true; $('g-board').hidden = true;
+  $('g-pause').hidden = true; $('g-board').hidden = !(mode === 'online' && room);
   view('g-play');
   resize();
+  presence({st: 'play', score: 0, combo: 0, pct: 0, run: runId, song: s.id});
   requestAnimationFrame(frame);
 }
 
@@ -719,7 +720,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value}};
+window.RockStage = {cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
@@ -1034,7 +1035,7 @@ function makePlayer(k, c, a, layout) {
 }
 
 function play(delay = .4, runId = null) {
-  if (LIST[songIdx].ch) { playCH(); return; }
+  if (LIST[songIdx].ch) { playCH(runId ? delay : 1.5, runId); return; }
   stopRun();
   const a = arr(songIdx), spb = 60 / a.bpm;
   S.resume();
@@ -2193,16 +2194,131 @@ function saveRecording() {
   else vmsg('Too few notes were recorded, so nothing was saved.');
 }
 
-// ---------- Online versus (shared artifact only: the `room` capability) ----------
-let roomApi = null, room = null, roomPeers = [], lastStart = null;
+// ---------- Online versus: players in a room with a code, live scoreboard ----------
+// Inside a shared Claude artifact the room is Claude's `room` capability. Everywhere else (the GitHub site) browsers
+// connect straight to each other (WebRTC data channels). PeerJS's free public server (no account) only carries the
+// handshake, a few messages per player; nicknames, scores and starts then go browser to browser.
+// A room code has 4 seats (rockstage-<code>-1..4 on that server): a newcomer takes the first free seat and calls the others.
+const SIGNAL = 'wss://0.peerjs.com/peerjs?key=peerjs&version=1.5.4', ROOM_MAX = 4;
+const ICE = [{urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478']}];
+const gathered = pc => new Promise(done => {          // send the offer once its network routes are known (max 3 s)
+  if (pc.iceGatheringState === 'complete') return done();
+  pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && done());
+  setTimeout(done, 3000);
+});
+// Same shape as Claude's room: presence(patch), onPeers(cb, onClose), leave(). Each peer also carries `offset`,
+// how far its clock is ahead of ours, so a start time means the same moment on every PC.
+// shortcut: if the PeerJS server drops us mid-game, players already connected keep playing but nobody new can join.
+function p2pJoin(name) {
+  const base = 'rockstage-' + name.replace(/[^a-z0-9-]/g, '') + '-', peers = new Map();
+  let mine = {}, onChange = () => {}, ws = null, me = '', beat = null;
+  // the server only relays messages shaped like the PeerJS client's own
+  const sig = (type, dst, sdp) => ws && ws.readyState === 1 && ws.send(JSON.stringify({type, dst,
+    payload: {sdp, type: 'data', connectionId: 'dc_rock', label: 'rock', serialization: 'json', reliable: true, browser: 'chrome'}}));
+  const list = () => [{id: me, isMe: true, offset: 0, presence: mine},
+    ...[...peers].filter(([, p]) => p.open).map(([id, p]) => ({id, isMe: false, offset: p.offset || 0, presence: p.presence || {}}))];
+  const changed = () => onChange({peers: list()});
+  const send = (p, m) => { if (p.dc.readyState === 'open') p.dc.send(JSON.stringify(m)); };
+  const drop = id => {
+    const p = peers.get(id);
+    if (!p) return;
+    peers.delete(id); p.pc.close();
+    if (p.open) changed();
+  };
+  const link = id => {
+    const pc = new RTCPeerConnection({iceServers: ICE}), dc = pc.createDataChannel('rock', {negotiated: true, id: 0});
+    const p = {pc, dc, open: false, rtt: Infinity};
+    peers.set(id, p);
+    const ping = () => send(p, {ping: Date.now()});
+    dc.onopen = () => { p.open = true; send(p, {p: mine}); ping(); setTimeout(ping, 1500); setTimeout(ping, 4000); changed(); };
+    dc.onclose = () => { if (peers.get(id) === p) drop(id); };
+    dc.onmessage = e => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (!m || typeof m !== 'object') return;
+      if (m.p && typeof m.p === 'object') { p.presence = m.p; changed(); }
+      else if (typeof m.ping === 'number') send(p, {pong: m.ping, t: Date.now()});
+      else if (typeof m.pong === 'number' && typeof m.t === 'number') {
+        const now = Date.now(), rtt = now - m.pong;
+        if (rtt < p.rtt) { p.rtt = rtt; p.offset = m.t + rtt / 2 - now; }   // the fastest round trip gives the best estimate
+      } else if (m.bye) drop(id);
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' && peers.get(id) === p) { drop(id); onlineStatus('A player couldn’t connect directly (their network blocks it).'); }
+    };
+    setTimeout(() => { if (!p.open && peers.get(id) === p) drop(id); }, 25000);
+    return p;
+  };
+  const call = async id => {
+    const p = link(id);
+    p.calling = true;
+    await p.pc.setLocalDescription(await p.pc.createOffer());
+    await gathered(p.pc);
+    if (peers.get(id) === p) sig('OFFER', id, p.pc.localDescription.toJSON());
+  };
+  const signal = async m => {
+    const sdp = m.payload && m.payload.sdp, src = m.src;
+    if (typeof src !== 'string' || !src.startsWith(base)) return;
+    if (m.type === 'OFFER' && sdp && sdp.type === 'offer') {
+      const old = peers.get(src);
+      if (old && (old.open || (old.calling && me < src))) return;   // both called at once: the lower seat's call wins
+      if (old) drop(src);
+      const p = link(src);
+      await p.pc.setRemoteDescription(sdp);
+      await p.pc.setLocalDescription(await p.pc.createAnswer());
+      await gathered(p.pc);
+      if (peers.get(src) === p) sig('ANSWER', src, p.pc.localDescription.toJSON());
+    } else if (m.type === 'ANSWER' && sdp && sdp.type === 'answer' && peers.get(src)?.calling) {
+      await peers.get(src).pc.setRemoteDescription(sdp);
+    } else if ((m.type === 'EXPIRE' || m.type === 'LEAVE') && !peers.get(src)?.open) drop(src);   // nobody in that seat
+  };
+  const seat = k => new Promise((resolve, reject) => {
+    const s = new WebSocket(`${SIGNAL}&id=${base + k}&token=${Math.random().toString(36).slice(2)}`);
+    let opened = false;
+    s.onmessage = e => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.type === 'OPEN') { opened = true; ws = s; me = base + k; resolve(true); }
+      else if (m.type === 'ID-TAKEN') { s.close(); resolve(false); }
+      else if (ws === s) signal(m).catch(() => drop(m.src));
+    };
+    s.onerror = s.onclose = () => { if (!opened) reject(new Error('signal server unreachable')); };
+  });
+  const room = {
+    name,
+    presence(patch) {
+      mine = {...mine, ...patch};
+      for (const p of peers.values()) send(p, {p: mine});
+      changed();
+      return Promise.resolve();
+    },
+    onPeers(cb) { onChange = cb; changed(); },
+    leave() {
+      for (const p of peers.values()) { send(p, {bye: 1}); p.pc.close(); }
+      peers.clear(); clearInterval(beat); ws?.close();
+      return Promise.resolve();
+    },
+  };
+  return (async () => {
+    let k = 1;
+    while (k <= ROOM_MAX && !(await seat(k))) k++;
+    if (k > ROOM_MAX) throw new Error('full');
+    beat = setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({type: 'HEARTBEAT'})), 20000);
+    for (let j = 1; j <= ROOM_MAX; j++) if (j !== k && !peers.has(base + j)) call(base + j).catch(() => drop(base + j));
+    return room;
+  })();
+}
+
+let roomApi = null, room = null, roomPeers = [], lastStart = null, lastPrep = null;
 let nick = load('rock-nick', '') || 'Player ' + Math.floor(Math.random() * 900 + 100);
 $('o-nick').value = nick;
-const roomReady = window.claude && window.claude.use ? window.claude.use('room') : Promise.resolve(null);
+const direct = typeof RTCPeerConnection === 'function' ? {join: p2pJoin} : null;
+const roomReady = window.claude && window.claude.use ? window.claude.use('room') : Promise.resolve(direct);
 roomReady.then(r => { roomApi = r; onlineStatus(); }, () => onlineStatus());
 function onlineStatus(text) {
   $('o-status').textContent = text || (room ? `In room ${room.name.replace(/^rock-/, '')}. Pick a song and start it for everyone.`
-    : roomApi ? 'Pick a nickname and a room code, then join. Friends who open this page and join the same code play against you.'
-    : 'Online play works when this page is opened as a shared Claude artifact. Use 2 players here instead.');
+    : roomApi ? `Pick a nickname and a room code, then join. Up to ${ROOM_MAX} players who join the same code play against each other.`
+    : 'This browser can’t play online. Use 2 players here instead.');
   $('o-join').textContent = room ? 'Leave room' : 'Join room';
   $('o-join').disabled = !roomApi;
 }
@@ -2223,8 +2339,8 @@ $('o-join').addEventListener('click', async () => {
     room.onPeers(ch => { roomPeers = ch.peers; renderPeers(); checkStart(); if (G) renderBoard(); }, () => { room = null; onlineStatus('The room closed. Join again.'); });
     presence({st: 'lobby', inst: S.byId(cfg[0].inst).title, diff: DIFFS[cfg[0].diff].label});
     onlineStatus(); detail();
-  } catch {
-    room = null; onlineStatus('Could not join the room right now. Try again in a moment.');
+  } catch (e) {
+    room = null; onlineStatus(e && e.message === 'full' ? `That room already has ${ROOM_MAX} players. Try another code.` : 'Could not join the room right now. Try again in a moment.');
   }
 });
 // Everyone in a room sees each player's presence: nickname, state, live score
@@ -2251,26 +2367,54 @@ function renderBoard(el = $('g-board')) {
     el.append(d);
   });
 }
-// Starting a song for everyone: the starter publishes a start time; each page starts itself then
+// Songs from the song library (local folder or GitHub) exist on every page that opened the same library
+const shareable = s => !s.imported || !!(s.ch && s.local);
+// A library song's audio takes a while to download, so it starts in two steps: everyone loads it and says ready, then
+// the starter sets the start time. Built-in songs start straight away.
+async function prepare(s) {
+  if (!s.ch) return needed().every(S.isLoaded);
+  await chResolve(s);
+  if (s.ch.error) return false;
+  await chDecode(s);
+  return !!s.ch.buffers;
+}
 function startPressed() {
   if (mode === 'video') { playVideo(false); return; }
   if (mode !== 'online' || !room) { play(); return; }
-  const s = LIST[songIdx];
-  if (s.imported) { onlineStatus('Imported songs live only in your browser, so they can’t be started for the room. Pick a built-in song.'); return; }
-  presence({start: {song: s.id, at: Date.now() + 5000, id: Math.random().toString(36).slice(2, 10)}});
+  const s = LIST[songIdx], id = Math.random().toString(36).slice(2, 10);
+  if (!shareable(s)) { onlineStatus('Imported songs live only in your browser, so they can’t be started for the room. Pick another song.'); return; }
+  if (!s.ch) { presence({start: {song: s.id, at: Date.now() + 5000, id}}); return; }
+  presence({start: {song: s.id, at: 0, id}});
+  const t0 = Date.now(), wait = setInterval(() => {
+    const ready = roomPeers.every(p => p.presence.ready === id);
+    if (!room || (!ready && Date.now() - t0 < 60000)) { if (!room) clearInterval(wait); return; }
+    clearInterval(wait);   // everyone is ready, or a minute passed: whoever is ready plays
+    presence({start: {song: s.id, at: Date.now() + 4000, id}});
+  }, 500);
 }
 function checkStart() {
   if (G || $('game').hidden) return;
   for (const p of roomPeers) {
     const s = p.presence.start;
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || s.id === lastStart || typeof s.at !== 'number') continue;
-    const wait = s.at - Date.now(), idx = LIST.findIndex(x => x.id === s.song && !x.imported);
+    const idx = LIST.findIndex(x => x.id === s.song && shareable(x));
+    if (s.at === 0) {
+      if (s.id === lastPrep) continue;
+      lastPrep = s.id;
+      if (idx < 0) { onlineStatus(`${peerName(p)} picked a song this page doesn’t have. Open the same song library first.`); continue; }
+      songIdx = idx; renderSongs(); detail();
+      onlineStatus(`${peerName(p)} picked ${LIST[idx].title}. Loading it…`);
+      prepare(LIST[idx]).then(ok => { if (ok) { presence({ready: s.id}); onlineStatus(`Ready. Waiting for everyone to load ${LIST[idx].title}…`); } });
+      continue;
+    }
+    const wait = s.at - (p.offset || 0) - Date.now();    // the starter's clock, moved onto ours
     if (wait < -2000 || wait > 60000) continue;
     lastStart = s.id;
     if (idx < 0) { onlineStatus('Someone started a song this page doesn’t have.'); return; }
-    if (!needed().every(S.isLoaded)) { onlineStatus('A song started, but your instruments are still loading. Join the next one.'); return; }
+    const song = LIST[idx];
+    if (song.ch ? !song.ch.buffers : !needed().every(S.isLoaded)) { onlineStatus('A song started, but it’s still loading here. Join the next one.'); return; }
     songIdx = idx;
-    onlineStatus(`${peerName(p)} started ${LIST[idx].title}…`);
+    onlineStatus(`${peerName(p)} started ${song.title}…`);
     play(Math.max(.4, wait / 1000), s.id);
     return;
   }
