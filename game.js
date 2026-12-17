@@ -43,8 +43,14 @@ const MIX = {vol: 100, beat: 100, bloom: 50, ...load('rock-mix', {})};
 const OUT = ac.createGain();             // everything the game plays goes through here
 OUT.gain.value = MIX.vol / 100;
 OUT.connect(S.out);
+// Recorded songs (Clone Hero charts) skip the studio's reverb and compressor, which pumped their volume on every
+// kick; a limiter only catches the odd peak above -1 dB so a loud song can't clip.
+const OUT_REC = ac.createGain(), LIMIT = ac.createDynamicsCompressor();
+LIMIT.threshold.value = -1; LIMIT.knee.value = 0; LIMIT.ratio.value = 20; LIMIT.attack.value = .002; LIMIT.release.value = .1;
+OUT_REC.gain.value = MIX.vol / 100;
+OUT_REC.connect(LIMIT).connect(S.master);
 const ytVol = () => Math.round(MIX.vol * (G?.players.some(p => p.muted) ? .3 : 1));   // a video can't lose one part, so it dips
-const MIX_ROWS = [['vol', 'Volume'], ['beat', 'Background beat'], ['bloom', 'Bloom']];
+const MIX_ROWS = [['vol', 'Volume'], ['beat', 'Beat lines'], ['bloom', 'Bloom']];   // beat: visual only, never the sound
 for (const box of document.querySelectorAll('.mix'))
   box.innerHTML = MIX_ROWS.map(([k, label]) => `<label>${label} <input type="range" min="0" max="100" step="1" data-k="${k}" value="${MIX[k]}" aria-label="${label}"> <output>${MIX[k]}%</output></label>`).join('');
 document.addEventListener('input', e => {
@@ -55,7 +61,7 @@ document.addEventListener('input', e => {
   for (const i of document.querySelectorAll(`.mix input[data-k="${k}"]`)) { i.value = MIX[k]; i.nextElementSibling.textContent = MIX[k] + '%'; }
   const t = ac.currentTime;
   OUT.gain.setTargetAtTime(MIX.vol / 100, t, .02);
-  if (G?.back) G.back.gain.setTargetAtTime(G.backBase * MIX.beat / 100, t, .02);
+  OUT_REC.gain.setTargetAtTime(MIX.vol / 100, t, .02);
   if (G?.video) G.yt?.setVolume?.(ytVol());
 });
 // ---------- Controls: every key and controller button can be changed (saved in this browser) ----------
@@ -578,8 +584,8 @@ function playCH(delay = 1.5, runId = null) {
   const layouts = layoutsFor(mode), T0 = ac.currentTime + Math.max(.4, delay), owned = new Set(), sources = [];
   const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.connect(dest); src.start(T0); sources.push(src); };
   const back = ac.createGain();
-  back.connect(OUT);
-  back.gain.value = MIX.beat / 100;
+  back.connect(OUT_REC);
+  back.gain.value = 1;
   const ps = players().map((c, k) => {
     const part = chPartOf(c, s), D = DIFFS[c.diff];
     const seen = {}, gems = (ch.parts[part]?.[c.diff] || ch.parts[part]?.[3] || []).map(g => ({...g, lane: Math.min(D.lanes - 1, g.lane), hit: null, holding: false, dropped: false}))
@@ -590,7 +596,7 @@ function playCH(delay = 1.5, runId = null) {
     const phrases = {};
     for (const g of gems) if (g.surge !== null) (phrases[g.surge] ||= {total: 0, hit: 0, broken: false}).total++;
     const bus = ac.createGain(), lvl = ac.createGain();   // bus: muted on a miss; lvl: this song's level match
-    bus.connect(OUT); lvl.connect(bus);
+    bus.connect(OUT_REC); lvl.connect(bus);
     const stems = (STEMS[part] || []).filter(n => ch.buffers[n] && !owned.has(n));
     stems.forEach(n => { owned.add(n); startBuf(ch.buffers[n], lvl); });
     return {
@@ -614,7 +620,7 @@ function playCH(delay = 1.5, runId = null) {
   }
   const norm = total > 1e-7 ? Math.min(2.5, Math.max(.6, Math.sqrt(10 ** -1.08 / total))) : 1;
   for (const p of ps) p.lvl.gain.value = norm * p.trim;
-  back.gain.value = norm * MIX.beat / 100;
+  back.gain.value = norm;
   G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, coop: coopOn(), band: .6, endT: ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '',
        time: perf => smoothNow(perf) - T0 - (s.offset || 0)};
   $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
@@ -731,7 +737,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
+window.RockStage = {cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, limit: LIMIT.reduction, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
@@ -1055,7 +1061,7 @@ function play(delay = .4, runId = null) {
   const ps = players().map((c, k) => makePlayer(k, c, a, layouts[k]));
   const back = ac.createGain();
   back.connect(OUT);
-  back.gain.value = .55 * MIX.beat / 100;
+  back.gain.value = .55;
   const amp = S.drive(back, .7);
   const T0 = ac.currentTime + Math.max(.4, delay);
   const at = beat => T0 + (beat + COUNT) * spb;
@@ -1541,7 +1547,7 @@ function bloom() {
   g2.save();
   g2.setTransform(1, 0, 0, 1, 0, 0);
   g2.globalCompositeOperation = 'lighter';
-  g2.globalAlpha = Math.min(1, amt * (.35 + (REDUCED ? .2 : .9) * G.kick));
+  g2.globalAlpha = Math.min(1, amt * (.35 + (REDUCED ? .2 : .9) * G.kick * MIX.beat / 100));
   g2.imageSmoothingEnabled = true; g2.imageSmoothingQuality = 'high';
   g2.drawImage(src, 0, 0, cv.width, cv.height);
   g2.restore();
@@ -1672,9 +1678,9 @@ function highway(p, t, vx, vw, e) {
   const beatLine = (z, bar) => {
     if (z > 1 || z < z0) return;
     const near = Math.max(0, 1 - Math.abs(z) / .06), k = Sz(z), x0 = E(.02, z), x1 = E(L - .02, z), y = Y(z);
-    g2.strokeStyle = `rgba(255,244,220,${(bar ? .11 : .08) + .05 * near})`; g2.lineWidth = (bar ? 9 : 7) * k;
+    g2.strokeStyle = `rgba(255,244,220,${((bar ? .11 : .08) + .05 * near) * MIX.beat / 100})`; g2.lineWidth = (bar ? 9 : 7) * k;
     g2.beginPath(); g2.moveTo(x0, y); g2.lineTo(x1, y); g2.stroke();
-    g2.strokeStyle = `rgba(255,248,232,${(bar ? .58 : .42) + .2 * near})`; g2.lineWidth = Math.max(1, (bar ? 2.8 : 2) * k);
+    g2.strokeStyle = `rgba(255,248,232,${((bar ? .58 : .42) + .2 * near) * MIX.beat / 100})`; g2.lineWidth = Math.max(1, (bar ? 2.8 : 2) * k);
     g2.beginPath(); g2.moveTo(x0, y); g2.lineTo(x1, y); g2.stroke();
   };
   g2.lineCap = 'round';

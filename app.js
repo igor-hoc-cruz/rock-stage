@@ -839,7 +839,7 @@ function click(when, accent, dest = bus) {
 }
 
 window.Studio = {
-  ctx, out: bus, INST, byId, load, isLoaded, toMidi, name,
+  ctx, out: bus, master, INST, byId, load, isLoaded, toMidi, name,
   get inst() { return cur; },
   select, resume: wake,
   pause(on) { paused = on; releaseAll(); },
