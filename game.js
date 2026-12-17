@@ -127,7 +127,7 @@ function parseMidi(buf) {
         p += l;
         continue;
       }
-      if (st === 0xF0 || st === 0xF7) { p += vlq(); continue; }
+      if (st === 0xF0 || st === 0xF7) { const l = vlq(); p += l; continue; }   // not `p += vlq()`: that reads p before vlq moves it
       run = st;
       const ty = st & 0xF0, ch = st & 15, a = d.getUint8(p++), b = ty === 0xC0 || ty === 0xD0 ? 0 : d.getUint8(p++);
       if (ty === 0x90 && b) (open[ch * 128 + a] ||= []).push({tick, v: b});
@@ -337,8 +337,8 @@ function chBuild(data, ini) {
       });
       (parts[part] ||= {})[d] = gems;
     }
-    const ex = parts[part] && parts[part][3];
-    if (ex) for (let d = 0; d < 3; d++) if (!parts[part][d] || !parts[part][d].length) parts[part][d] = deriveLevel(ex, d);
+    const src = [3, 2, 1, 0].find(d => parts[part]?.[d]?.length);   // the hardest level the chart has
+    if (src != null) for (let d = 0; d < 4; d++) if (!parts[part][d]?.length) parts[part][d] = deriveLevel(parts[part][src], d);
   }
   return parts;
 }
@@ -737,7 +737,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, limit: LIMIT.reduction, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
+window.RockStage = {cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), parse: files => chFromFiles(files), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, solos: p.solos, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, limit: LIMIT.reduction, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
@@ -850,6 +850,8 @@ function renderSongs() {
     li.append(b); list.append(li);
   });
 }
+// band and letter headers stick just under the search bar, which grows to two rows on narrow screens
+new ResizeObserver(() => $('g-songs').style.setProperty('--sbar', $('s-bar').offsetHeight + 'px')).observe($('s-bar'));
 let searchTimer = null;
 $('s-q').addEventListener('input', e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { query = e.target.value; renderSongs(); }, 90); });
 $('s-sort').value = sortBy;
@@ -1649,6 +1651,57 @@ function gem(x, y, rx, ry, lane, star, miss, s) {
   }
 }
 
+// ---------- Fire ----------
+// A flame is a stream of soft puffs added as light. Each puff starts white-hot and cools through yellow, orange and
+// red as it rises, sways and narrows into a tongue; embers are tiny long-lived sparks, smoke is a dark puff that
+// grows. The puffs are drawn once here, one per temperature step.
+const FIRE_SPR = (() => {
+  const hot = [[255, 250, 235], [255, 226, 140], [255, 184, 70], [255, 128, 30], [230, 72, 18], [140, 28, 10]], out = [];
+  const sprite = (c, mid) => {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+    const x = cv.getContext('2d'), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, `rgba(${c},1)`); gr.addColorStop(.35, `rgba(${c},${mid})`); gr.addColorStop(1, `rgba(${c},0)`);
+    x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return cv;
+  };
+  for (let i = 0; i < 16; i++) {
+    const f = i / 15 * (hot.length - 1), a = hot[Math.floor(f)], b = hot[Math.min(hot.length - 1, Math.floor(f) + 1)];
+    out.push(sprite(a.map((v, j) => Math.round(v + (b[j] - v) * (f % 1))), .55));
+  }
+  out.smoke = sprite([46, 40, 40], .4);
+  return out;
+})();
+// kind: 0 flame, 1 ember, 2 smoke. Speeds in px/s; lift is how fast hot air speeds it upward, sway its flicker.
+function puff(list, x, y, vx, vy, r, life, kind, lift, sway) {
+  if (list.length < 600) list.push({x, y, vx, vy, r, life: life * (.75 + Math.random() * .5), age: 0, kind, lift, sway, seed: Math.random() * 6.3});
+}
+// move every puff by dt seconds and draw it: smoke under, fire over it in additive light; burnt-out puffs are dropped
+function burn(list, dt) {
+  let n = 0;
+  for (const f of list) {
+    f.age += dt;
+    if (f.age >= f.life) continue;
+    f.vy -= f.lift * dt; f.vx *= 1 - Math.min(1, 1.5 * dt);
+    f.x += (f.vx + Math.sin(f.age * (f.kind === 1 ? 7 : 11) + f.seed) * f.sway) * dt; f.y += f.vy * dt;
+    list[n++] = f;
+  }
+  list.length = n;
+  for (const f of list) {
+    if (f.kind !== 2) continue;
+    const k = f.age / f.life, w = f.r * 2 * (1 + 1.4 * k);
+    g2.globalAlpha = .12 * (1 - k) * Math.min(1, k * 4);
+    g2.drawImage(FIRE_SPR.smoke, f.x - w / 2, f.y - w / 2, w, w);
+  }
+  g2.globalCompositeOperation = 'lighter';
+  for (const f of list) {
+    if (f.kind === 2) continue;
+    const k = f.age / f.life, spr = FIRE_SPR[Math.min(15, k * 16 | 0)];
+    const w = f.r * 2 * (f.kind === 1 ? 1 : 1.05 - .75 * k), h = f.kind === 1 ? w : w * 1.8;
+    g2.globalAlpha = (f.kind === 1 ? 1 : .8) * Math.min(1, (1 - k) * 1.6, f.age * 25);
+    g2.drawImage(spr, f.x - w / 2, f.y - h * .62, w, h);
+  }
+  g2.globalAlpha = 1; g2.globalCompositeOperation = 'source-over';
+}
+
 function highway(p, t, vx, vw, e) {
   const L = p.D.lanes, slow = Number($('d-speed')?.value) || 0, travel = p.D.travel / (1 - slow), yHit = H * .82, yTop = H * .07, F = 3;
   const wb = Math.min(vw * .62, L * 150, H * 1.05), cx = vx + vw / 2, yv = (yTop * (1 + F) - yHit) / F;
@@ -1720,16 +1773,33 @@ function highway(p, t, vx, vw, e) {
       g2.stroke();
     }
   }
-  if (baseMult >= 4 && !REDUCED) {
-    p.flames ||= [];
-    for (let k = 0; k < 2; k++) { const edge = Math.random() < .5 ? 0 : L, z = Math.random() * .7; p.flames.push({x: E(edge, z), y: Y(z), vy: -1 - Math.random() * 2, life: 1, r: 3 + Math.random() * 4 * Sz(z)}); }
+  // streak fire on the outer rails: small flames at ×4, a real blaze from a 50-note streak, roaring with embers
+  // and smoke from 100. A broken streak stops new flames; the ones already lit burn out on their own.
+  const combo = p.stats.combo, tier = baseMult < 4 ? 0 : combo >= 100 ? 3 : combo >= 50 ? 2 : 1;
+  const fdt = Math.min(.05, (now - (p.fireT || now)) / 1000), u = H / 800;
+  p.fireT = now; p.fire ||= [];
+  if (tier && !REDUCED) {
+    const [rate, size, life, reach] = [null, [45, .8, .45, .7], [170, 1.3, .6, .85], [330, 1.8, .75, 1]][tier];
+    p.fireAcc = (p.fireAcc || 0) + rate * fdt;
+    for (; p.fireAcc >= 1; p.fireAcc--) {
+      const side = Math.random() < .5 ? 0 : L, dir = side ? 1 : -1, z = Math.random() ** 1.7 * reach, s = Sz(z) * u;
+      const x = E(side, z) + dir * Math.random() * 6 * s, y = Y(z);
+      puff(p.fire, x, y, (dir * 14 + (Math.random() - .5) * 18) * s, -(70 + Math.random() * 70) * s * Math.sqrt(size), (8 + Math.random() * 9) * size * s, life, 0, 110 * s, 22 * s);
+      if (tier === 3 && Math.random() < .12) puff(p.fire, x, y, dir * 30 * s, -(140 + Math.random() * 80) * s, (1.6 + Math.random() * 1.4) * s, 1.4, 1, 60 * s, 40 * s);
+      if (tier === 3 && Math.random() < .08) puff(p.fire, x + dir * 8 * s, y - 20 * s, dir * 10 * s, -(30 + Math.random() * 20) * s, 16 * size * s, 1.3, 2, 25 * s, 14 * s);
+    }
   }
-  if (p.flames) {
-    g2.globalCompositeOperation = 'lighter';
-    for (const f of p.flames) { f.y += f.vy; f.life -= .04; if (f.life > 0) { g2.fillStyle = hexA(f.life > .5 ? '#ffd166' : '#ff7a3a', f.life * .7); g2.beginPath(); g2.arc(f.x, f.y, f.r * f.life, 0, Math.PI * 2); g2.fill(); } }
-    g2.globalCompositeOperation = 'source-over';
-    p.flames = p.flames.filter(f => f.life > 0).slice(-120);
+  if (tier >= 2) {                                           // heat glow hugging the burning rails
+    const reach = tier === 3 ? 1 : .85, fl = REDUCED ? .85 : .75 + .25 * Math.sin(now / 53) * Math.sin(now / 131 + 1);
+    const hg = g2.createLinearGradient(0, Y(0), 0, Y(reach));
+    hg.addColorStop(0, `rgba(255,140,40,${(tier === 3 ? .32 : .2) * fl})`); hg.addColorStop(1, 'rgba(255,90,20,0)');
+    g2.globalCompositeOperation = 'lighter'; g2.strokeStyle = hg; g2.lineCap = 'round';
+    for (const k of [0, L]) for (const w of tier === 3 ? [34, 14] : [24, 10]) {
+      g2.lineWidth = w * u; g2.beginPath(); g2.moveTo(E(k, 0), Y(0)); g2.lineTo(E(k, reach), Y(reach)); g2.stroke();
+    }
+    g2.globalCompositeOperation = 'source-over'; g2.lineCap = 'butt';
   }
+  if (p.fire.length) burn(p.fire, fdt);
 
   // targets with a light column when hit
   g2.font = '600 15px Figtree, sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle';
@@ -1899,12 +1969,20 @@ function playerHud(p, t, vx, vw, baseMult) {
   // solo: how much of it has been hit so far, as a percentage, just above the meters (beside the highway, never on it)
   const solo = soloNow(p, t);
   if (solo) {
-    const pct = Math.round(solo.gems.filter(g => g.hit && g.hit !== 'miss').length / solo.gems.length * 100);
+    const hits = solo.gems.filter(g => g.hit && g.hit !== 'miss').length, pct = Math.round(hits / solo.gems.length * 100);
+    if (hits === solo.gems.length && solo.boomT == null) solo.boomT = t;   // every note of the solo hit: the box goes up in flames
+    const age = solo.boomT == null ? -1 : t - solo.boomT, bw = 132, bh = 76, sdt = Math.max(0, Math.min(.05, t - (solo.lastT ?? t)));
+    solo.lastT = t;
     g2.save(); g2.translate(cx + wb / 2 + 22, Math.max(H * .02, cardY - 90 * scR)); g2.scale(scR, scR);
-    glass(0, 0, 132, 76);
+    if (age >= 0 && age < .3 && !REDUCED) {                  // a short punch as it ignites
+      const k = 1 + .08 * Math.sin(age / .3 * Math.PI);
+      g2.translate(bw / 2, bh / 2); g2.scale(k, k); g2.translate(-bw / 2, -bh / 2);
+    }
+    glass(0, 0, bw, bh);
     g2.textAlign = 'center'; g2.textBaseline = 'alphabetic';
     g2.fillStyle = '#a89f95'; g2.font = '700 11px Figtree, sans-serif'; g2.fillText('SOLO', 66, 22);
-    g2.fillStyle = pct === 100 ? '#56d6c9' : '#ffd166'; g2.font = '800 32px Figtree, sans-serif'; g2.fillText(pct + '%', 66, 60);
+    if (age < 0) { g2.fillStyle = '#ffd166'; g2.font = '800 32px Figtree, sans-serif'; g2.fillText(pct + '%', 66, 60); }
+    else soloFire(solo, age, sdt, bw, bh, scR, t);
     g2.restore();
   }
   g2.save(); g2.translate(cx + wb / 2 + 22, cardY); g2.scale(scR, scR);
@@ -1954,7 +2032,43 @@ function soloNow(p, t) {
     for (const g of p.gems) if (g.solo != null) (by.get(g.solo) || by.set(g.solo, []).get(g.solo)).push(g);
     p.solos = [...by.values()].map(gems => ({gems, t0: Math.min(...gems.map(g => g.t)), t1: Math.max(...gems.map(g => g.t + (g.tail || 0)))}));
   }
-  return p.solos.find(s => t > s.t0 - 1 && t < s.t1 + 2);
+  // a solo on now wins; a 100% one stays up 2.6 s after it ignites so its fire can play out
+  return p.solos.find(s => t > s.t0 - 1 && t < s.t1 + 2) || p.solos.find(s => s.boomT != null && t - s.boomT >= 0 && t - s.boomT < 2.6);
+}
+// A solo hit at 100%: fire bursts out of the box's edges and licks off its top for a moment, a shockwave rings out,
+// and the 100% lights up as a neon tube (flickering on, then a steady glow). Drawn in the box's own units.
+function soloFire(solo, age, dt, bw, bh, sc, t) {
+  const dpr = Math.min(2, devicePixelRatio || 1), blur = v => v * sc * dpr;   // shadow blur ignores the canvas transform
+  if (!solo.burst) {
+    solo.burst = [];
+    if (!REDUCED) for (let i = 0; i < 84; i++) {
+      const per = Math.random() * 2 * (bw + bh), ember = i >= 70;
+      const [x, y, nx, ny] = per < bw ? [per, 0, 0, -1] : per < 2 * bw ? [per - bw, bh, 0, 1] : per < 2 * bw + bh ? [0, per - 2 * bw, -1, 0] : [bw, per - 2 * bw - bh, 1, 0];
+      const v = ember ? 150 + Math.random() * 170 : 80 + Math.random() * 160;
+      puff(solo.burst, x, y, nx * v + (Math.random() - .5) * 40, ny * v - 60, ember ? 1.5 + Math.random() * 1.5 : 9 + Math.random() * 11, ember ? 1.2 : .55 + Math.random() * .45, ember ? 1 : 0, 140, 30);
+    }
+  }
+  if (!REDUCED && age < 1.6) {                               // flames keep licking off the top, dying down
+    solo.lick = (solo.lick || 0) + 50 * (1 - age / 1.6) * dt;
+    for (; solo.lick >= 1; solo.lick--) puff(solo.burst, 10 + Math.random() * (bw - 20), 0, (Math.random() - .5) * 20, -(60 + Math.random() * 60), 7 + Math.random() * 7, .5, 0, 120, 26);
+  }
+  const box = () => { g2.beginPath(); g2.roundRect(0, 0, bw, bh, 16); };
+  if (!REDUCED && age < .45) {                               // shockwave
+    const k = age / .45, gr = 30 * (1 - (1 - k) ** 3);
+    g2.strokeStyle = `rgba(255,170,80,${.7 * (1 - k)})`; g2.lineWidth = 3 * (1 - k) + .5;
+    g2.beginPath(); g2.roundRect(-gr, -gr, bw + 2 * gr, bh + 2 * gr, 16 + gr); g2.stroke();
+  }
+  burn(solo.burst, dt);
+  const on = REDUCED || age > .45 || Math.sin(age * 70) > -.3, glow = (on ? 1 : .2) * (.85 + .15 * Math.sin(t * 6));
+  const hot = Math.max(0, 1 - age / 1.4);
+  box(); g2.lineWidth = 2;
+  if (hot > 0) { g2.shadowColor = `rgba(255,140,40,${hot})`; g2.shadowBlur = blur(18); g2.strokeStyle = `rgba(255,170,70,${hot})`; g2.stroke(); }
+  g2.shadowColor = `rgba(86,214,201,${.6 * glow})`; g2.shadowBlur = blur(10);
+  g2.strokeStyle = `rgba(86,214,201,${.55 * glow * Math.min(1, age / .5)})`; g2.stroke();
+  g2.font = '800 34px Figtree, sans-serif'; g2.fillStyle = `rgba(86,214,201,${glow})`; g2.shadowColor = `rgba(86,214,201,${glow})`;
+  g2.shadowBlur = blur(22); g2.fillText('100%', bw / 2, 61);
+  g2.shadowBlur = blur(8); g2.fillText('100%', bw / 2, 61);
+  g2.shadowBlur = 0; g2.fillStyle = on ? '#effffc' : 'rgba(239,255,252,.35)'; g2.fillText('100%', bw / 2, 61);
 }
 const starCount = p => {
   const r = p.stats.score / Math.max(1, p.base);
