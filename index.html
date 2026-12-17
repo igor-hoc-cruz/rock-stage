@@ -196,11 +196,13 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #gh-panel{margin-bottom:10px}
 #ctl{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
 #ctl[hidden]{display:none!important}
-.ctl-card{width:min(760px,100%);max-height:100%;overflow:auto;padding:18px;border:1px solid var(--line);border-radius:16px;background:#141113f5}
+.ctl-card{width:min(1120px,100%);max-height:100%;overflow:auto;padding:16px 20px;border:1px solid var(--line);border-radius:16px;background:#141113f5}
 .ctl-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
 .ctl-head h3{margin:0;font:600 30px "Cormorant Garamond",Georgia,serif}
-#ctl-list h4{margin:16px 0 6px;color:var(--gold);font-size:14px}
-.ctl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+#ctl-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(460px,100%),1fr));gap:0 32px}   /* sections side by side so the whole panel fits one screen */
+#ctl-list h4{margin:12px 0 6px;color:var(--gold);font-size:14px}
+.ctl-grid{display:grid;grid-template-columns:max-content 1fr max-content 1fr;gap:6px 12px}
+.ctl-grid button{min-height:36px}
 .ctl-grid span{display:flex;align-items:center;font-size:14px;color:var(--muted)}
 .ctl-grid span.lane::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--c);margin-right:8px}
 .ctl-grid button{font-weight:800;letter-spacing:.02em}
@@ -544,9 +546,9 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
   </div>
 </section>
 
-<script src="songs.js?v=20261217b"></script>
-<script src="views.js?v=20261217b"></script>
-<script src="app.js?v=20261217b"></script>
-<script src="game.js?v=20261217b"></script>
+<script src="songs.js?v=20261217c"></script>
+<script src="views.js?v=20261217c"></script>
+<script src="app.js?v=20261217c"></script>
+<script src="game.js?v=20261217c"></script>
 </body>
 </html>

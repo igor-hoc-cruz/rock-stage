@@ -1263,7 +1263,7 @@ function renderControls() {
   const box = $('ctl-list');
   box.innerHTML = '';
   for (const [title, rows] of CTL_ROWS) {
-    const h = document.createElement('h4'); h.textContent = title; box.append(h);
+    const sec = document.createElement('section'), h = document.createElement('h4'); h.textContent = title; sec.append(h); box.append(sec);
     const grid = document.createElement('div'); grid.className = 'ctl-grid';
     for (const [set, field, i, label] of rows) {
       const lab = document.createElement('span'); lab.textContent = label;
@@ -1275,7 +1275,7 @@ function renderControls() {
       b.addEventListener('click', () => { capture = {set, field, i}; renderControls(); });
       grid.append(lab, b);
     }
-    box.append(grid);
+    sec.append(grid);
   }
   const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
   $('ctl-pad').textContent = pads.length ? `Connected: ${pads.map(p => p.id.replace(/\s*\(.*$/, '').slice(0, 40)).join(' · ')}` : 'No controller found yet: connect it and press any button.';
