@@ -1773,29 +1773,32 @@ function highway(p, t, vx, vw, e) {
       g2.stroke();
     }
   }
-  // streak fire on the outer rails: small flames at ×4, a real blaze from a 50-note streak, roaring with embers
-  // and smoke from 100. A broken streak stops new flames; the ones already lit burn out on their own.
+  // streak fire along the whole outer rails, from the bottom edge to the far end: small flames at ×4, a steady
+  // burn from a 50-note streak, taller with a few embers and wisps of smoke from 100. A broken streak stops new
+  // flames; the ones already lit burn out on their own.
   const combo = p.stats.combo, tier = baseMult < 4 ? 0 : combo >= 100 ? 3 : combo >= 50 ? 2 : 1;
   const fdt = Math.min(.05, (now - (p.fireT || now)) / 1000), u = H / 800;
   p.fireT = now; p.fire ||= [];
   if (tier && !REDUCED) {
-    const [rate, size, life, reach] = [null, [45, .8, .45, .7], [170, 1.3, .6, .85], [330, 1.8, .75, 1]][tier];
+    const [rate, size, life] = [null, [30, .6, .4], [100, 1, .5], [150, 1.15, .6]][tier];
     p.fireAcc = (p.fireAcc || 0) + rate * fdt;
     for (; p.fireAcc >= 1; p.fireAcc--) {
-      const side = Math.random() < .5 ? 0 : L, dir = side ? 1 : -1, z = Math.random() ** 1.7 * reach, s = Sz(z) * u;
-      const x = E(side, z) + dir * Math.random() * 6 * s, y = Y(z);
-      puff(p.fire, x, y, (dir * 14 + (Math.random() - .5) * 18) * s, -(70 + Math.random() * 70) * s * Math.sqrt(size), (8 + Math.random() * 9) * size * s, life, 0, 110 * s, 22 * s);
-      if (tier === 3 && Math.random() < .12) puff(p.fire, x, y, dir * 30 * s, -(140 + Math.random() * 80) * s, (1.6 + Math.random() * 1.4) * s, 1.4, 1, 60 * s, 40 * s);
-      if (tier === 3 && Math.random() < .08) puff(p.fire, x + dir * 8 * s, y - 20 * s, dir * 10 * s, -(30 + Math.random() * 20) * s, 16 * size * s, 1.3, 2, 25 * s, 14 * s);
+      // an even spread along the rail's length on screen: pick a height, then the depth that sits there
+      const yy = Y(1) + Math.random() * (Math.min(Y(z0), H + 10) - Y(1)), z = ((yHit - yv) / (yy - yv) - 1) / F;   // the near end runs off the screen
+      const side = Math.random() < .5 ? 0 : L, dir = side ? 1 : -1, s = Sz(z) * u;
+      const x = E(side, z) + dir * Math.random() * 5 * s, y = Y(z);
+      puff(p.fire, x, y, (dir * 12 + (Math.random() - .5) * 16) * s, -(55 + Math.random() * 55) * s * Math.sqrt(size), (8 + Math.random() * 8) * size * s, life, 0, 90 * s, 20 * s);
+      if (tier === 3 && Math.random() < .07) puff(p.fire, x, y, dir * 26 * s, -(120 + Math.random() * 70) * s, (1.4 + Math.random() * 1.2) * s, 1.2, 1, 50 * s, 34 * s);
+      if (tier === 3 && Math.random() < .04) puff(p.fire, x + dir * 8 * s, y - 16 * s, dir * 10 * s, -(26 + Math.random() * 18) * s, 13 * size * s, 1.1, 2, 22 * s, 12 * s);
     }
   }
-  if (tier >= 2) {                                           // heat glow hugging the burning rails
-    const reach = tier === 3 ? 1 : .85, fl = REDUCED ? .85 : .75 + .25 * Math.sin(now / 53) * Math.sin(now / 131 + 1);
-    const hg = g2.createLinearGradient(0, Y(0), 0, Y(reach));
-    hg.addColorStop(0, `rgba(255,140,40,${(tier === 3 ? .32 : .2) * fl})`); hg.addColorStop(1, 'rgba(255,90,20,0)');
+  if (tier >= 2) {                                           // a faint heat glow hugging the burning rails
+    const fl = REDUCED ? .85 : .75 + .25 * Math.sin(now / 53) * Math.sin(now / 131 + 1);
+    const hg = g2.createLinearGradient(0, Y(z0), 0, Y(1));
+    hg.addColorStop(0, `rgba(255,140,40,${(tier === 3 ? .16 : .1) * fl})`); hg.addColorStop(1, 'rgba(255,90,20,.02)');
     g2.globalCompositeOperation = 'lighter'; g2.strokeStyle = hg; g2.lineCap = 'round';
-    for (const k of [0, L]) for (const w of tier === 3 ? [34, 14] : [24, 10]) {
-      g2.lineWidth = w * u; g2.beginPath(); g2.moveTo(E(k, 0), Y(0)); g2.lineTo(E(k, reach), Y(reach)); g2.stroke();
+    for (const k of [0, L]) for (const w of tier === 3 ? [24, 10] : [18, 8]) {
+      g2.lineWidth = w * u; g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
     }
     g2.globalCompositeOperation = 'source-over'; g2.lineCap = 'butt';
   }
