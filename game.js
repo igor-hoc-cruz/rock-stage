@@ -482,7 +482,7 @@ async function loadLibrary(read, source) {
     // listed straight from the index; the chart itself loads when the song is picked
     const title = plain(song.name).slice(0, 80), artist = plain(song.artist).slice(0, 60);
     const s = {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
-               imported: true, local: true, source, art: artF && artF.url ? artF.url : null,
+               imported: true, local: true, source, cat: song.cat, art: artF && artF.url ? artF.url : null,
                ch: {parts: {}, audio: {}, buffers: null, duration: song.length ? song.length / 1000 + .5 : 240, pending: files}};
     if (LIST.some(x => x.id === s.id)) continue;
     LIST.unshift(s); added++;
@@ -799,11 +799,11 @@ function cover(s, big) {
   return el;
 }
 // Search and sort only change what the list shows; LIST keeps its order (song numbers stay valid)
-let query = '', sortBy = load('rock-sort2', 'band');   // Band A–Z unless the player picks another order
+let query = '', sortBy = load('rock-sort2', 'band'), catBy = load('rock-cat', 'all');   // Band A–Z, all songs, unless the player picks
 function visibleOrder() {
   const q = query.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const text = s => (s.band + ' ' + s.title).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const order = LIST.map((s, i) => i).filter(i => !q || text(LIST[i]).includes(q));
+  const order = LIST.map((s, i) => i).filter(i => (!q || text(LIST[i]).includes(q)) && (catBy === 'all' || LIST[i].cat === catBy));
   const cmp = (a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'});
   if (sortBy === 'band') order.sort((a, b) => cmp(LIST[a].band, LIST[b].band) || cmp(LIST[a].title, LIST[b].title));
   if (sortBy === 'title') order.sort((a, b) => cmp(LIST[a].title, LIST[b].title) || cmp(LIST[a].band, LIST[b].band));
@@ -853,6 +853,8 @@ function renderSongs() {
 let searchTimer = null;
 $('s-q').addEventListener('input', e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { query = e.target.value; renderSongs(); }, 90); });
 $('s-sort').value = sortBy;
+$('s-cat').value = catBy;
+$('s-cat').addEventListener('change', e => { catBy = e.target.value; save('rock-cat', catBy); renderSongs(); });
 $('s-sort').addEventListener('change', e => { sortBy = e.target.value; save('rock-sort2', sortBy); renderSongs(); $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'nearest'}); });
 // move to the next or previous song among those shown
 function stepSong(dir) {
