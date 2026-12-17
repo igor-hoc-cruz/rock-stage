@@ -946,7 +946,7 @@ function loadWatch() {
 $('g-songs').addEventListener('click', e => {
   const b = e.target.closest('.song');
   if (!b) return;
-  if (+b.dataset.i === songIdx && e.detail > 1) { startPressed(); return; }   // double-click plays
+  if (+b.dataset.i === songIdx && e.detail > 1) { if (!$('d-play').disabled) startPressed(); return; }   // double-click plays once the song has loaded
   songIdx = +b.dataset.i; detail(); loadWatch();
 });
 $('d-diffs').addEventListener('click', e => { const b = e.target.closest('[data-d]'); if (b) { cfg[0].diff = +b.dataset.d; detail(); renderSongs(); } });
