@@ -2179,9 +2179,9 @@ function drawGhosts(t, e) {
   const list = roomPeers.filter(p => !p.isMe && p.presence.run === G.runId && ['play', 'failed'].includes(p.presence.st)).slice(0, 3);
   if (!list.length) return;
   G.ghosts ||= new Map();
-  const tg = t - GHOST_LAG, wbMain = G.players[0].geo?.wb || W * .5, head = 16, top = 46;
+  const tg = t - GHOST_LAG, wbMain = G.players[0].geo?.wb || W * .5, head = 18, top = 46;
   // sized to stay clear of your own highway, which is narrow up there
-  const pw = Math.max(56, Math.min(H * .086, (W / 2 - wbMain * .27 - 24) / list.length - 8)), ph = pw * 1.3, sc = ph / H;   // small on purpose: a glance, not a second screen
+  const pw = Math.max(72, Math.min(H * .13, (W / 2 - wbMain * .27 - 24) / list.length - 8)), ph = pw * 1.3, sc = ph / H;   // small on purpose: a glance, not a second screen
   list.forEach((peer, k) => {
     let gh = G.ghosts.get(peer.id);
     for (const lv of room.liveOf ? room.liveOf(peer.id) : [peer.presence.lv]) {
@@ -2213,12 +2213,13 @@ function drawGhosts(t, e) {
       }
       g.holding = r !== r.toLowerCase(); g.dropped = r === 'd';
     }
-    const x = 16 + k * (pw + 8);
+    const x = 16 + k * (pw + 8), score = Number(peer.presence.score) || 0;
     g2.save();
     g2.fillStyle = 'rgba(12,9,12,.8)'; g2.beginPath(); g2.roundRect(x, top, pw, ph + head, 8); g2.fill();
     g2.strokeStyle = 'rgba(216,180,108,.35)'; g2.lineWidth = 1.5; g2.stroke();
-    g2.font = '600 10px Figtree, sans-serif'; g2.textBaseline = 'middle';   // the name only: the score is on the room board
-    g2.textAlign = 'center'; g2.fillStyle = '#efe9e1'; g2.fillText(peerName(peer), x + pw / 2, top + head / 2 + 1, pw - 8);
+    g2.font = '600 10px Figtree, sans-serif'; g2.textBaseline = 'middle';
+    g2.textAlign = 'right'; g2.fillStyle = '#ffd166'; g2.fillText(score.toLocaleString(), x + pw - 6, top + head / 2 + 1);
+    g2.textAlign = 'left'; g2.fillStyle = '#efe9e1'; g2.fillText(peerName(peer), x + 6, top + head / 2 + 1, Math.max(10, pw - 18 - g2.measureText(score.toLocaleString()).width));
     g2.beginPath(); g2.roundRect(x + 1, top + head, pw - 2, ph - 1, [0, 0, 7, 7]); g2.clip();
     g2.translate(x, top + head); g2.scale(sc, sc);
     highway(gh, tg, 0, pw / sc, e);
