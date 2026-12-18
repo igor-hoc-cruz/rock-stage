@@ -168,6 +168,14 @@ input[type=checkbox]{accent-color:var(--gold);width:18px;height:18px}
 #g-board,#r-board{min-width:220px;padding:10px 14px;border-radius:12px;background:#141113e6;border:1px solid var(--line);font-size:14px;color:var(--muted);display:grid;gap:4px}
 #g-board{position:absolute;top:40px;right:16px;pointer-events:none}
 #r-board{max-width:420px;margin:16px auto;text-align:left}
+#r-board.cards{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;max-width:none;background:none;border:0;padding:0}
+#r-board.cards h4{flex-basis:100%;text-align:center}
+#r-board .ob{display:grid;gap:2px;min-width:170px;padding:12px 16px;border-radius:14px;border:1px solid var(--line);background:#141113e6;text-align:center;color:var(--muted)}
+#r-board .ob b,#r-board .ob strong{color:var(--ink)}
+#r-board .ob strong{font-size:22px}
+#r-board .ob span{color:var(--gold);letter-spacing:2px}
+#r-board .ob.win{border-color:var(--gold);box-shadow:0 0 30px -12px var(--gold)}
+#o-ready[aria-pressed=true]{color:var(--gold);border-color:var(--gold)}
 #g-board h4,#r-board h4{margin:0 0 4px;color:var(--ink);font-size:14px}
 #g-board .me,#r-board .me{color:var(--gold)}
 #g-pause{position:absolute;inset:0;display:grid;place-items:center;background:#000b}
@@ -212,6 +220,13 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #ctl[hidden]{display:none!important}
 #career{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
 #career h4{margin:16px 0 8px;color:var(--gold);font-size:14px}
+#daily{grid-template-columns:minmax(0,1fr) auto;align-items:center;margin:8px 0 0;border-color:#d8b46c55;font-size:14px}
+#daily button{min-height:36px;border-radius:999px;padding:0 14px}
+#d-hist{display:flex;align-items:center;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+#d-hist:empty{display:none}
+#d-hist b{color:var(--ink)}
+#d-hist polyline{fill:none;stroke:var(--gold);stroke-width:2;stroke-linejoin:round}
+#d-hist circle{fill:var(--gold)}
 #ca-stats,#ca-ach{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
 #ca-stats{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
 #ca-stats li{display:grid;gap:2px;padding:10px 6px;border-radius:12px;background:#ffffff08;border:1px solid #ffffff0d;font-size:12px;color:var(--muted);text-align:center}
@@ -249,8 +264,19 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #s-bar{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0 10px;background:linear-gradient(#0b090bf0 75%,#0b090b00)}
 #s-q{flex:1 1 220px;font:16px Figtree,sans-serif;color:var(--ink);background:#1d181b;border:1px solid #4a4044;border-radius:999px;min-height:44px;padding:0 18px}
 #s-q:focus{border-color:var(--gold);outline:none}
-#s-sort,#s-cat,#s-show,#s-rand{border-radius:999px}
-#d-fav{justify-self:start;min-height:36px;padding:0 14px;border-radius:999px;font-size:14px}
+#s-sort,#s-cat,#s-show,#s-rand,#s-year{border-radius:999px}
+#g-songs .dots{font-style:normal;font-size:9px;letter-spacing:1px;color:var(--gold);vertical-align:1px}
+#d-cover .cover{box-shadow:0 0 80px -18px var(--glow,transparent);transition:box-shadow .4s}
+.chips{justify-content:flex-start!important;flex-wrap:wrap;gap:8px}
+#d-fav,#d-set-add{min-height:36px;padding:0 14px;border-radius:999px;font-size:14px}
+#set-list{margin:0;padding-left:22px;display:grid;gap:4px;font-size:14px;color:var(--ink)}
+#set-list button{min-height:24px;padding:0 8px;margin-left:6px;border-radius:999px;font-size:13px}
+#d-mods label{display:flex!important;flex-direction:row;align-items:center;gap:10px;color:var(--ink)}
+#r-set{max-width:520px;margin:14px auto 0;text-align:left;color:var(--muted);font-size:14px}
+#r-set:empty{display:none}
+#r-set h5{margin:0 0 6px;color:var(--gold);font-size:14px}
+#r-set ol{margin:0;padding-left:22px;display:grid;gap:3px}
+#r-set p{margin:8px 0 0;color:var(--ink);font-weight:600}
 #d-fav[aria-pressed=true]{color:var(--gold);border-color:var(--gold)}
 #s-count{color:var(--muted);font-size:13px}
 #g-songs .letter{position:sticky;top:var(--sbar,62px);z-index:1;margin:8px 0 2px;padding:2px 10px;width:max-content;border-radius:6px;background:var(--gold);color:#1b1416;font:800 14px Figtree,sans-serif}
@@ -488,10 +514,12 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <div class="row"><button id="i-add" class="games">Add song</button><button id="i-cancel">Cancel</button></div>
         </div>
         </div>
+        <div id="daily" class="panel" hidden><span id="daily-text"></span><button id="daily-go">Go to it</button></div>
         <div id="s-bar">
           <input id="s-q" type="search" placeholder="Search band or song" aria-label="Search band or song" autocomplete="off">
-          <select id="s-sort" aria-label="Sort songs"><option value="default">As listed</option><option value="band">Band A–Z</option><option value="title">Song A–Z</option></select>
-          <select id="s-cat" aria-label="Show songs"><option value="all">All songs</option><option value="anime">Anime</option><option value="meme">Memes</option></select>
+          <select id="s-sort" aria-label="Sort songs"><option value="default">As listed</option><option value="band">Band A–Z</option><option value="title">Song A–Z</option><option value="length">Shortest first</option><option value="new">Newest added</option><option value="score">My best scores</option></select>
+          <select id="s-cat" aria-label="Show songs"><option value="all">All songs</option><option value="anime">Anime</option><option value="meme">Memes</option><optgroup id="s-genres" label="Genre" hidden></optgroup></select>
+          <select id="s-year" aria-label="Decade" hidden></select>
           <select id="s-show" aria-label="Filter by your progress"><option value="all">Everything</option><option value="fav">Favorites</option><option value="recent">Recently played</option><option value="new">Not played yet</option><option value="stars">Under 5 stars</option><option value="fc">No full combo yet</option></select>
           <button id="s-rand" title="Pick a random song from this list">Random</button>
           <span id="s-count"></span>
@@ -509,7 +537,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
         <div id="d-cover"></div>
         <h3 id="d-title"></h3>
         <p id="d-band"></p>
-        <button id="d-fav" aria-pressed="false">♡ Add to favorites</button>
+        <div class="row chips"><button id="d-fav" aria-pressed="false">♡ Add to favorites</button><button id="d-set-add">＋ Add to the setlist</button></div>
         <p id="d-meta"></p>
         <div id="v-panel" class="panel" hidden>
           <label>YouTube video or playlist link <input id="v-url" type="text" placeholder="https://www.youtube.com/watch?v=…&amp;list=…"></label>
@@ -521,7 +549,9 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <button id="v-remove" hidden>Remove this video</button>
         </div>
         <p class="who" id="p1-who">Player 1</p>
-        <div id="d-diffs" role="radiogroup" aria-label="Difficulty"></div> <label id="d-skin-label">Highway <select id="d-skin" aria-label="Highway look"></select></label> <label id="d-speed-label">Note speed <select id="d-speed" aria-label="Note speed"><option value="-0.25">25% faster</option><option value="-0.2">20% faster</option><option value="-0.15">15% faster</option><option value="-0.1">10% faster</option><option value="-0.05">5% faster</option><option value="0" selected>Normal</option><option value="0.05">5% slower</option><option value="0.1">10% slower</option><option value="0.15">15% slower</option><option value="0.2">20% slower</option><option value="0.25">25% slower</option></select></label>
+        <div id="d-diffs" role="radiogroup" aria-label="Difficulty"></div>
+        <div id="d-hist"></div>
+        <label id="d-skin-label">Highway <select id="d-skin" aria-label="Highway look"></select></label> <label id="d-speed-label">Note speed <select id="d-speed" aria-label="Note speed"><option value="-0.25">25% faster</option><option value="-0.2">20% faster</option><option value="-0.15">15% faster</option><option value="-0.1">10% faster</option><option value="-0.05">5% faster</option><option value="0" selected>Normal</option><option value="0.05">5% slower</option><option value="0.1">10% slower</option><option value="0.15">15% slower</option><option value="0.2">20% slower</option><option value="0.25">25% slower</option></select></label>
         <div class="pair" id="p1-pair">
           <label>Instrument <select id="d-inst"></select></label>
           <label>Part <select id="d-part"></select></label>
@@ -540,6 +570,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
             <label>Room code <input id="o-code" type="text" maxlength="12" placeholder="e.g. band42"></label>
           </div>
           <button id="o-join">Join room</button>
+          <div class="row chips" id="o-tools" hidden><button id="o-ready" aria-pressed="false">I’m ready</button><button id="o-invite">Copy invite link</button></div>
           <p id="o-status" class="g-help" role="status"></p>
           <ul id="o-peers"></ul>
         </div>
@@ -550,6 +581,20 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
         <label class="nofail"><input id="d-preview" type="checkbox"> Play a short preview when I pick a song</label>
         <button id="d-play" class="games">Play</button>
         <p id="d-load"></p>
+        <div id="d-set" class="panel" hidden>
+          <b id="set-head">Setlist</b>
+          <ol id="set-list"></ol>
+          <div class="row"><button id="set-play" class="games">Play the setlist</button><button id="set-clear">Clear</button></div>
+          <p class="g-help">The songs play one after another with your current level, and the results add up. A failed song ends the show.</p>
+        </div>
+        <div id="d-mods" class="panel">
+          <b>Challenges</b>
+          <label><input type="checkbox" data-mod="mirror"> Mirror lanes (left and right swapped)</label>
+          <label><input type="checkbox" data-mod="sudden"> Sudden death: the first missed note ends the song</label>
+          <label><input type="checkbox" data-mod="hidden"> Hidden notes: they fade out before the line</label>
+          <label>Song speed <select data-mod="speed"><option value="1">Normal</option><option value="1.1">110%</option><option value="1.25">125% (higher pitch too)</option></select></label>
+          <p class="g-help" id="d-mods-note"></p>
+        </div>
         <div id="d-prac" class="panel" hidden>
           <b>Practice a part</b>
           <div class="pair">
@@ -586,7 +631,10 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
       <ul id="ca-stats"></ul>
       <h4>Achievements</h4>
       <ul id="ca-ach"></ul>
-      <p class="g-help">Kept in this browser only. Practice runs don’t count.</p>
+      <h4>Backup</h4>
+      <div class="row chips"><button id="ca-save">Save a backup file</button><label class="filebtn">Load a backup<input id="ca-file" type="file" accept=".json,application/json"></label><button id="ca-apply" class="games" hidden>Replace this browser’s progress and reload</button></div>
+      <p id="ca-msg" class="g-help" role="status">Scores, favorites, career and settings live in this browser only. A backup file moves them to another browser or PC. Your GitHub key is never in it.</p>
+      <p class="g-help">Practice runs don’t count for scores or career.</p>
     </div>
   </div>
 
@@ -620,14 +668,15 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
     <p id="r-song"></p>
     <div id="r-ach" role="status"></div>
     <div id="r-players"></div>
+    <div id="r-set"></div>
     <div id="r-board" hidden></div>
     <div class="row"><button id="r-retry" class="games">Play again</button><button id="r-songs">Song list</button></div>
   </div>
 </section>
 
-<script src="songs.js?v=20261218h"></script>
-<script src="views.js?v=20261218h"></script>
-<script src="app.js?v=20261218h"></script>
-<script src="game.js?v=20261218h"></script>
+<script src="songs.js?v=20261218j"></script>
+<script src="views.js?v=20261218j"></script>
+<script src="app.js?v=20261218j"></script>
+<script src="game.js?v=20261218j"></script>
 </body>
 </html>

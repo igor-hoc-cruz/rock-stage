@@ -11,7 +11,10 @@
     for up to 4 in a room with a code, with a live scoreboard (direct browser-to-
     browser connections; inside a shared Claude artifact, Claude's `room`).
     Versus or co-op (one band score, one shared crowd meter) for both.
-    Online, each room partner's play shows live on a small highway of their own, top left.
+    Online, each room partner's play shows live on a small highway of their own, top left; invite links,
+    a ready mark, reactions (keys 1-4) and a results card for every player.
+  - Setlists (songs back to back, one total), challenges (mirror, sudden death, hidden notes, faster song),
+    a daily song, score history per song, and a backup file for everything kept in the browser.
   - Solos (chart solo markers, built-in solo sections) show the % hit beside the highway.
   - Recorded songs keep their chart's named sections: shown as you play, scored one by one in the results,
     and loopable in Practice (any stretch, 50-100% speed).
@@ -43,6 +46,17 @@ const GM_DRUMS = {35: 'kick', 36: 'kick', 37: 'snare', 38: 'snare', 39: 'snare',
   51: 'ride', 53: 'ride', 59: 'ride'};
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+
+// Challenges, picked in the song menu. Mirror flips the lanes; sudden death ends the song on the first missed note;
+// hidden notes fade out before they reach the line; speed plays a recorded song faster.
+// shortcut: a faster song is also higher in pitch (plain playback rate), same limit as slow practice.
+const MODS = {mirror: false, sudden: false, hidden: false, speed: 1, ...load('rock-mods', {})};
+for (const el of document.querySelectorAll('#d-mods [data-mod]')) {
+  const k = el.dataset.mod;
+  if (el.type === 'checkbox') el.checked = !!MODS[k]; else el.value = String(MODS[k]);
+  el.addEventListener('change', () => { MODS[k] = el.type === 'checkbox' ? el.checked : +el.value || 1; save('rock-mods', MODS); });
+}
+const modText = m => (m ? [m.mirror && 'Mirror lanes', m.sudden && 'Sudden death', m.hidden && 'Hidden notes', m.speed > 1 && `${Math.round(m.speed * 100)}% speed`].filter(Boolean).map(x => ' · ' + x).join('') : '');
 
 // Sound and light, set from the song menu or the pause card: volume, the band behind your part, and bloom
 const MIX = {vol: 100, beat: 100, bloom: 50, ...load('rock-mix', {})};
@@ -480,6 +494,21 @@ idbAll().then(async recs => {
 //  - the local version's charts/ folder, served next to the game (tools/charts_import.py builds it);
 //  - a private GitHub repository with the same layout, read with your read-only key.
 // Charts load at once; each song's audio is fetched only when that song is picked, never cached on disk.
+// A chart's free-text genre ("alternative metal", "pop punk") sorted into a few families for the genre filter
+const GENRES = [['Comedy and memes', /meme|comedy|parody|novelty/], ['Metal', /metal|core|djent|thrash/], ['Punk and emo', /punk|emo|ska/], ['Grunge', /grunge/],
+  ['Alternative and indie', /alternative|indie|post-|art/], ['Rock', /rock/], ['Pop and dance', /pop|disco|dance|electro|edm|euro/], ['Hip-hop', /hip|rap/]];
+const genreOf = raw => (raw ? (GENRES.find(([, re]) => re.test(String(raw).toLowerCase())) || ['Other'])[0] : '');
+// The filters that depend on the songs loaded: genres with enough songs, and the decades present
+function fillFilters() {
+  const count = {}, decs = new Set();
+  for (const s of LIST) { if (s.genre) count[s.genre] = (count[s.genre] || 0) + 1; if (s.year) decs.add(Math.floor(s.year / 10) * 10); }
+  $('s-genres').replaceChildren(...Object.keys(count).filter(g => count[g] >= 5).sort().map(g => new Option(`${g} (${count[g]})`, 'g:' + g)));
+  $('s-genres').hidden = !$('s-genres').children.length;
+  $('s-year').replaceChildren(new Option('Any year', 'all'), ...[...decs].sort().map(d => new Option(`${d}s`, d)));
+  $('s-year').hidden = !decs.size;
+  $('s-cat').value = catBy; if ($('s-cat').value !== catBy) $('s-cat').value = catBy = 'all';
+  $('s-year').value = yearBy; if ($('s-year').value !== String(yearBy)) $('s-year').value = yearBy = 'all';
+}
 async function loadLibrary(read, source) {
   const idx = JSON.parse(await read('index.json', 'text'));
   if (!idx || !Array.isArray(idx.songs)) throw new Error('no index.json');
@@ -497,7 +526,7 @@ async function loadLibrary(read, source) {
     // listed straight from the index; the chart itself loads when the song is picked
     const title = plain(song.name).slice(0, 80), artist = plain(song.artist).slice(0, 60);
     const s = {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
-               imported: true, local: true, source, cat: song.cat, art: artF && artF.url ? artF.url : null,
+               imported: true, local: true, source, cat: song.cat, genre: genreOf(song.genre), year: +song.year || 0, diffs: song.diff, added: +song.added || 0, art: artF && artF.url ? artF.url : null,
                ch: {parts: {}, audio: {}, buffers: null, duration: song.length ? song.length / 1000 + .5 : 240, pending: files}};
     if (LIST.some(x => x.id === s.id)) continue;
     LIST.unshift(s); added++;
@@ -514,6 +543,7 @@ async function loadLibrary(read, source) {
     }));
   }
   sortSongs();
+  fillFilters();
   if (!$('game').hidden && !$('g-menu').hidden) { renderSongs(); detail(); }
   // covers that need the key arrive in the background, a few at a time
   (async () => {
@@ -629,7 +659,8 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   const s = LIST[songIdx], ch = s.ch, secs = ch.sections || [];
   touchRecent(s.id);
   if (prac) { prac.from = prac.a ? secs[prac.a].t : 0; prac.to = secs[prac.b + 1]?.t ?? ch.duration; }
-  const rate = prac ? prac.rate : 1, at0 = prac ? Math.max(0, prac.from - 2.5) : 0;   // a short run-up before the part
+  const mods = {mirror: MODS.mirror, hidden: MODS.hidden, sudden: MODS.sudden && !prac, speed: prac || (mode === 'online' && room) ? 1 : +MODS.speed || 1};
+  const rate = prac ? prac.rate : mods.speed, at0 = prac ? Math.max(0, prac.from - 2.5) : 0;   // a short run-up before the part
   S.resume();
   const layouts = layoutsFor(mode), T0 = ac.currentTime + Math.max(.4, delay), owned = new Set(), sources = [];
   const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.playbackRate.value = rate; src.connect(dest); src.start(T0, at0); sources.push(src); };
@@ -639,6 +670,7 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   const ps = players().map((c, k) => {
     const part = chPartOf(c, s), D = DIFFS[c.diff];
     const gems = chGems(ch, part, c.diff).filter(g => !prac || (g.t >= prac.from - .001 && g.t < prac.to));
+    if (mods.mirror) for (const g of gems) g.lane = D.lanes - 1 - g.lane;
     linkChords(gems);
     const byLane = Array.from({length: D.lanes}, () => []);
     gems.forEach(g => byLane[Math.min(D.lanes - 1, g.lane)].push(g));
@@ -670,7 +702,7 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   const norm = normFor(total);
   for (const p of ps) p.lvl.gain.value = norm * p.trim;
   back.gain.value = norm;
-  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, coop: coopOn(), band: .6, endT: prac ? prac.to + .4 : ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '', prac, sections: secs,
+  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, coop: coopOn(), band: .6, endT: prac ? prac.to + .4 : ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '', prac, mods, sections: secs,
        time: perf => (smoothNow(perf) - T0) * rate + at0 - (s.offset || 0)};
   if (prac?.runs) notice(ps[0], `Last run: ${prac.last}% · best ${prac.top}%`);
   hudSections();
@@ -817,7 +849,7 @@ let showBy = load('rock-show', 'all'), prog = null;
 const progOf = id => {
   if (!prog) {
     prog = new Map();
-    for (const k in best) { const sid = k.split('|')[0], p = prog.get(sid) || {stars: 0, fc: false}; p.stars = Math.max(p.stars, best[k].stars || 0); p.fc ||= !!best[k].fc; prog.set(sid, p); }
+    for (const k in best) { const sid = k.split('|')[0], p = prog.get(sid) || {stars: 0, fc: false, score: 0}; p.stars = Math.max(p.stars, best[k].stars || 0); p.score = Math.max(p.score, best[k].score || 0); p.fc ||= !!best[k].fc; prog.set(sid, p); }
   }
   return prog.get(id);
 };
@@ -839,6 +871,7 @@ const partOptions = c => [['lead', 'Lead'], ['bass', 'Bass line'], ['drums', 'Dr
 
 function menu() {
   stopRun();
+  setRun = null;
   view('g-menu');
   $('g-title').textContent = 'Rock stage';
   renderSongs();
@@ -848,6 +881,32 @@ function menu() {
   presence({st: 'lobby'});
 }
 // A cover for every song: the album art when there is one, otherwise a plain tile with a note
+// Two strong colours from a song's cover, for the stage lights and the glow behind the cover in the menu.
+// The picture is shrunk to 24 x 24 and its pixels are sorted into 12 hues, each counted by how vivid it is.
+function palette(s) {
+  if (s.pal !== undefined || !s.art) return;
+  s.pal = null;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'), n = c.width = c.height = 24, x = c.getContext('2d', {willReadFrequently: true});
+    let d;
+    try { x.drawImage(img, 0, 0, n, n); d = x.getImageData(0, 0, n, n).data; } catch { return; }
+    const bins = Array.from({length: 12}, () => [0, 0, 0, 0]);
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx ? (mx - mn) / mx : 0, w = sat * sat * mx / 255;
+      if (w < .05) continue;                                 // greys and near-blacks say nothing about the cover's colour
+      const h = mx === r ? ((g - b) / (mx - mn) + 6) % 6 : mx === g ? (b - r) / (mx - mn) + 2 : (r - g) / (mx - mn) + 4, k = bins[Math.floor(h * 2) % 12];
+      k[0] += w; k[1] += r * w; k[2] += g * w; k[3] += b * w;
+    }
+    const order = bins.map((k, i) => [k[0], i]).sort((a, b) => b[0] - a[0]), top = order[0];
+    if (top[0] < 8) return;                                  // a grey cover: keep the usual lights
+    const far = order.find(([w, i]) => w > top[0] * .15 && Math.min(Math.abs(i - top[1]), 12 - Math.abs(i - top[1])) >= 2) || top;
+    const hex = ([w, i]) => { const k = bins[i], f = 235 / (Math.max(k[1], k[2], k[3]) / w); return '#' + [1, 2, 3].map(j => Math.round(Math.min(255, k[j] / w * f)).toString(16).padStart(2, '0')).join(''); };
+    s.pal = [hex(top), hex(far)];
+    if (LIST[songIdx] === s) $('g-menu').style.setProperty('--glow', s.pal[0]);
+  };
+  img.src = s.art;
+}
 function cover(s, big) {
   const el = document.createElement('span');
   el.className = big ? 'cover big' : 'cover';
@@ -863,18 +922,23 @@ function cover(s, big) {
 }
 // Search and sort only change what the list shows; LIST keeps its order (song numbers stay valid)
 const sortNow = () => sortBy;
-let query = '', sortBy = load('rock-sort2', 'band'), catBy = load('rock-cat', 'all');   // Band A–Z, all songs, unless the player picks
+let query = '', sortBy = load('rock-sort2', 'band'), catBy = load('rock-cat', 'all'), yearBy = load('rock-year', 'all');   // Band A–Z, all songs, unless the player picks
 function visibleOrder() {
   const q = query.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const text = s => (s.band + ' ' + s.title).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const order = LIST.map((s, i) => i).filter(i => (!q || text(LIST[i]).includes(q)) && (catBy === 'all' || LIST[i].cat === catBy) && SHOW[showBy](LIST[i]));
+  const order = LIST.map((s, i) => i).filter(i => (!q || text(LIST[i]).includes(q)) && (catBy === 'all' || (catBy.startsWith('g:') ? LIST[i].genre === catBy.slice(2) : LIST[i].cat === catBy))
+    && (yearBy === 'all' || Math.floor(LIST[i].year / 10) * 10 === +yearBy) && SHOW[showBy](LIST[i]));
   if (showBy === 'recent') return order.sort((a, b) => recent.indexOf(LIST[a].id) - recent.indexOf(LIST[b].id));   // newest first, no headers
   const cmp = (a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'});
   if (sortBy === 'band') order.sort((a, b) => cmp(LIST[a].band, LIST[b].band) || cmp(LIST[a].title, LIST[b].title));
   if (sortBy === 'title') order.sort((a, b) => cmp(LIST[a].title, LIST[b].title) || cmp(LIST[a].band, LIST[b].band));
+  if (sortBy === 'length') order.sort((a, b) => songLen(a) - songLen(b));
+  if (sortBy === 'new') order.sort((a, b) => (LIST[b].added || 0) - (LIST[a].added || 0));
+  if (sortBy === 'score') order.sort((a, b) => (progOf(LIST[b].id)?.score || 0) - (progOf(LIST[a].id)?.score || 0));
   return order;
 }
 function renderSongs() {
+  renderDaily();
   const list = $('g-songs');
   list.innerHTML = '';
   const order = visibleOrder();
@@ -888,6 +952,7 @@ function renderSongs() {
     g.n++; g.art ||= LIST[i].art; groups.set(bandOf(LIST[i]), g);
   }
   let letter = '', band = null;
+  const rowPart = cfg[0].chPart || {lead: 'guitar', bass: 'bass', drums: 'drums'}[cfg[0].part] || 'guitar';
   order.forEach(i => {
     const s = LIST[i];
     if (grouped && bandOf(s) !== band) {
@@ -907,6 +972,13 @@ function renderSongs() {
     const t = document.createElement('b'), sp = document.createElement('span'), em = document.createElement('em');
     t.textContent = s.title;                                   // imported titles come from files: text only
     sp.textContent = grouped ? (s.ch ? fmt(songLen(i)) : `${fmt(songLen(i))} · ${s.bpm} bpm`) : `${s.band} · ${fmt(songLen(i))} · ${s.ch ? 'Clone Hero chart' : s.bpm + ' bpm'}`;
+    // how hard: the charter's own rating for your part on recorded songs (0-6), the note density on the others
+    const dv = s.ch ? (s.diffs ? s.diffs[rowPart] ?? s.diffs.guitar : null) : rating(i, cfg[0].diff, S.byId(cfg[0].inst), partOf(cfg[0]));
+    if (dv != null) {
+      const dots = document.createElement('i'), n = Math.max(1, Math.min(5, dv));
+      dots.className = 'dots'; dots.textContent = '●'.repeat(n) + '○'.repeat(5 - n); dots.title = `Difficulty ${n} of 5`;
+      sp.append(' · ', dots);
+    }
     const bk = best[bestKey(i, cfg[0])];
     em.textContent = (fav[s.id] ? '♥ ' : '') + (bk ? starText(bk.stars) : '');
     const txt = document.createElement('span');
@@ -923,6 +995,7 @@ $('s-q').addEventListener('input', e => { clearTimeout(searchTimer); searchTimer
 $('s-sort').value = sortBy;
 $('s-cat').value = catBy;
 $('s-cat').addEventListener('change', e => { catBy = e.target.value; save('rock-cat', catBy); renderSongs(); });
+$('s-year').addEventListener('change', e => { yearBy = e.target.value; save('rock-year', yearBy); renderSongs(); });
 $('s-show').value = SHOW[showBy] ? showBy : (showBy = 'all');
 $('s-show').addEventListener('change', e => { showBy = e.target.value; save('rock-show', showBy); renderSongs(); });
 $('s-rand').addEventListener('click', () => {
@@ -936,6 +1009,7 @@ $('d-fav').addEventListener('click', () => {
   const id = LIST[songIdx].id;
   if (fav[id]) delete fav[id]; else fav[id] = 1;
   save('rock-fav', fav); renderSongs(); detail();
+  if (Object.keys(fav).length >= 10) unlock('fav10');
 });
 $('d-preview').checked = !!load('rock-preview', true);
 $('d-preview').addEventListener('change', e => { pvOn = e.target.checked; save('rock-preview', pvOn); if (pvOn) startPreview(LIST[songIdx]); else stopPreview(); });
@@ -952,13 +1026,15 @@ function stepSong(dir) {
 function detail() {
   const vm = mode === 'video';
   ['solo', 'duo', 'online', 'video'].forEach(m => $('m-' + m).setAttribute('aria-pressed', m === mode));
-  $('d-fav').hidden = vm;
+  $('d-fav').hidden = $('d-mods').hidden = vm;
   $('g-songs').hidden = vm; $('g-importbox').hidden = vm; $('v-list').hidden = !vm; $('v-panel').hidden = !vm;
   $('p1-pair').hidden = vm; $('p1-who').hidden = vm;
-  if (vm) { $('p2').hidden = true; $('g-online').hidden = true; $('d-remove').hidden = true; detailVideo(); return; }
+  if (vm) { $('p2').hidden = true; $('g-online').hidden = true; $('d-remove').hidden = true; $('d-prac').hidden = true; $('d-hist').replaceChildren(); renderSet(); detailVideo(); return; }
   const s = LIST[songIdx], c = cfg[0], inst = S.byId(c.inst);
   $('d-cover').replaceChildren(cover(s, true));
   $('g-menu').style.setProperty('--art', s.art ? `url("${s.art}")` : 'none');
+  palette(s);
+  $('g-menu').style.setProperty('--glow', s.pal ? s.pal[0] : 'transparent');
   $('d-title').textContent = s.title;
   $('d-band').textContent = s.band;
   $('d-fav').textContent = fav[s.id] ? '♥ In your favorites' : '♡ Add to favorites'; $('d-fav').setAttribute('aria-pressed', !!fav[s.id]);
@@ -974,11 +1050,14 @@ function detail() {
     $('d-prac').dataset.song = s.id;
     for (const id of ['pr-from', 'pr-to']) $(id).replaceChildren(...secs.map((x, i) => new Option(`${fmt(x.t)} · ${x.name}`, i)));
   }
+  renderSet();
+  $('d-mods-note').textContent = mode === 'online' ? 'Song speed stays normal online.' : s.ch ? '' : 'Song speed works on recorded songs only.';
   $('d-remove').hidden = !s.imported || !!s.local;
   $('d-diffs').innerHTML = DIFFS.map((D, d) => {
     const b = best[bestKey(songIdx, {...c, diff: d})], r = rating(songIdx, d, inst, s.ch ? chPartOf(c, s) : partOf(c));
     return `<button role="radio" data-d="${d}" aria-checked="${d === c.diff}"><b>${D.label}</b><span class="dots">${'●'.repeat(r)}${'○'.repeat(5 - r)}</span><span>${b ? starText(b.stars) + ' · ' + b.score.toLocaleString() : 'Not played'}</span></button>`;
   }).join('');
+  histLine();
   $('d-inst').innerHTML = instOptions(c.inst);
   $('d-part').innerHTML = s.ch ? chPartOptions(c, s) : partOptions(c);
   $('d-part').disabled = !s.ch && inst.drums;
@@ -993,7 +1072,7 @@ function detail() {
   const names = set => set.lanes.map(keyName).join(' ');
   $('d-keys').textContent = mode === 'duo'
     ? `Player 1: ${names(BINDS.p1)}, boost ${keyName(BINDS.p1.boost)} · Player 2: ${names(BINDS.p2)}, boost ${keyName(BINDS.p2.boost)} · ${keyName(BINDS.pause)} pauses · change them in Controls`
-    : `Keys: ${names(BINDS.solo)} (or tap the lanes) · ${keyName(BINDS.solo.boost)}: boost · ${keyName(BINDS.pause)}: pause · change them in Controls`;
+    : `Keys: ${names(BINDS.solo)} (or tap the lanes) · ${keyName(BINDS.solo.boost)}: boost · ${keyName(BINDS.pause)}: pause · change them in Controls${mode === 'online' ? ' · 1 2 3 4 send 🔥 👏 😂 😱 to the room' : ''}`;
   $('d-play').textContent = mode === 'online' && room ? 'Start for everyone in the room' : 'Play';
   $('g-songs').querySelectorAll('.song').forEach(b => b.setAttribute('aria-current', +b.dataset.i === songIdx));
   save('rock-last', {song: s.id, part: cfg[0].part, diff: cfg[0].diff, inst2: cfg[1].inst, part2: cfg[1].part, diff2: cfg[1].diff});
@@ -1081,7 +1160,65 @@ $('games-btn').addEventListener('click', () => {
 });
 function close() { stopRun(); stopPreview(); clearInterval(watch); $('game').hidden = true; S.pause(false); presence({st: 'away'}); }
 $('g-close').addEventListener('click', close);
-$('r-retry').addEventListener('click', () => startPressed());
+$('r-retry').addEventListener('click', again);
+// ---------- Setlist: queued songs play one after another, with one total at the end ----------
+const setlist = load('rock-setlist', []);
+let setRun = null;                                           // {ids, i, rows} while a setlist is being played
+function again() { if (setRun) { setRun.i++; playSet(); } else startPressed(); }
+function renderSet() {
+  const songs = setlist.map(id => LIST.find(s => s.id === id)).filter(Boolean), off = mode === 'video' || mode === 'online';
+  $('d-set-add').hidden = off; $('d-set').hidden = off || !songs.length;
+  $('d-set-add').textContent = setlist.includes(LIST[songIdx].id) ? '✓ In the setlist' : '＋ Add to the setlist';
+  $('set-head').textContent = `Setlist · ${songs.length} song${songs.length > 1 ? 's' : ''} · ${fmt(songs.reduce((a, x) => a + songLen(LIST.indexOf(x)), 0))}`;
+  $('set-list').replaceChildren(...songs.map(x => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    li.textContent = `${x.title} — ${x.band} `;               // names come from files: text only
+    b.textContent = '×'; b.dataset.id = x.id; b.setAttribute('aria-label', `Remove ${x.title} from the setlist`);
+    li.append(b);
+    return li;
+  }));
+}
+// each song loads when its turn comes: only one song's audio fits in memory
+async function playSet() {
+  const run = setRun, idx = LIST.findIndex(x => x.id === run.ids[run.i]), btns = [$('set-play'), $('r-retry')];
+  btns.forEach(b => { b.disabled = true; });
+  $('r-retry').textContent = 'Loading the next song…'; $('d-load').textContent = 'Loading the setlist…';
+  let ok = idx >= 0;
+  if (ok) {
+    songIdx = idx; detail();
+    if (LIST[idx].ch) ok = await prepare(LIST[idx]);
+    else {
+      needed().forEach(S.load);
+      for (let i = 0; i < 80 && !needed().every(S.isLoaded); i++) await new Promise(r => setTimeout(r, 250));
+      ok = needed().every(S.isLoaded);
+    }
+  }
+  btns.forEach(b => { b.disabled = false; });
+  $('d-load').textContent = '';
+  if (setRun !== run) return;                                // the player left while it loaded
+  if (ok) play();
+  else if (run.i + 1 < run.ids.length) { run.i++; playSet(); }   // a song that won't load is skipped
+  else menu();
+}
+$('d-set-add').addEventListener('click', () => {
+  const id = LIST[songIdx].id, k = setlist.indexOf(id);
+  if (k >= 0) setlist.splice(k, 1); else setlist.push(id);
+  save('rock-setlist', setlist); renderSet();
+  if (setlist.length >= 1 && k < 0) $('d-set').scrollIntoView({block: 'nearest'});
+});
+$('set-list').addEventListener('click', e => {
+  const id = e.target.dataset?.id;
+  if (!id) return;
+  setlist.splice(setlist.indexOf(id), 1); save('rock-setlist', setlist); renderSet();
+});
+$('set-clear').addEventListener('click', () => { setlist.length = 0; save('rock-setlist', setlist); renderSet(); });
+$('set-play').addEventListener('click', () => {
+  const ids = setlist.filter(id => LIST.some(s => s.id === id));
+  if (!ids.length) return;
+  if (mode !== 'duo') mode = 'solo';
+  setRun = {ids, i: 0, rows: []};
+  playSet();
+});
 $('r-songs').addEventListener('click', menu);
 $('p-resume').addEventListener('click', () => pause(false));
 $('p-restart').addEventListener('click', () => (G && G.video ? playVideo(G.record) : G && G.prac ? playCH(.6, null, G.prac) : play()));
@@ -1132,6 +1269,7 @@ let G = null;      // the song being played and everyone playing it
 function makePlayer(k, c, a, layout) {
   const inst = S.byId(c.inst), part = partOf(c), D = DIFFS[c.diff];
   const gems = chart(songIdx, c.diff, inst, part);
+  if (MODS.mirror) for (const g of gems) g.lane = D.lanes - 1 - g.lane;
   const bus = ac.createGain();
   bus.connect(OUT);
   const dest = part === 'drums' ? bus : inst.id === 'guitar' ? S.drive(bus, .55).input : inst.synth === 'triangle' ? S.tri(bus) : bus;
@@ -1190,7 +1328,7 @@ function play(delay = .4, runId = null) {
   if (!has('drums')) tracks.push({ev: a.drums, i: 0, fn: (e, when) => S.pad(e.p, e.v, when, back)});
   if (!has('lead')) tracks.push({ev: a.lead, i: 0, fn: (e, when) => { for (const m of e.n) S.note(gtr, m, .6, when, e.d * spb, amp.input); }});
 
-  G = {a, spb, T0, players: ps, back, backBase: .55, tracks, runId, coop: coopOn(), band: .6, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', time: perf => smoothNow(perf) - T0};
+  G = {a, spb, T0, players: ps, back, backBase: .55, tracks, runId, coop: coopOn(), band: .6, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', mods: {mirror: MODS.mirror, hidden: MODS.hidden, sudden: MODS.sudden, speed: 1}, time: perf => smoothNow(perf) - T0};
   G.timer = setInterval(schedule, 25);
   hudSections();
   schedule();
@@ -1418,7 +1556,7 @@ function calEnd() {
   calStop();
   if (taps.length < 6) { calMsg('Too few taps to tell. Start again and tap on every click.'); return; }
   const mid = taps[taps.length >> 1], ms = Math.round(mid * 1000);
-  calSet(mid);
+  calSet(mid); unlock('calib');
   calMsg(Math.abs(ms) < 10 ? 'Spot on: no delay needed.' : `Your taps landed ${Math.abs(ms)} ms ${ms > 0 ? 'after' : 'before'} the clicks, so the delay is now ${Math.round(CAL * 1000)} ms. Play a song to feel it; run the test again any time.`);
 }
 $('d-cal').addEventListener('click', () => { calSet(CAL); calMsg(''); $('cal').hidden = false; });
@@ -1516,13 +1654,13 @@ addEventListener('keydown', e => {
   }
   if (!$('g-result').hidden) {
     if (e.code === 'Escape') { e.preventDefault(); menu(); }
-    if (e.code === 'Enter') { e.preventDefault(); startPressed(); }
+    if (e.code === 'Enter' && !$('r-retry').disabled) { e.preventDefault(); again(); }
     return;
   }
   if (!G) return;
   if (e.code === BINDS.pause || e.code === 'Escape') { e.preventDefault(); pause(!G.paused); return; }
   const hit = findKey(e.code);
-  if (!hit) return;
+  if (!hit) { if (mode === 'online' && room && /^Digit[1-4]$/.test(e.code) && !e.repeat) sendEmote(+e.code[5] - 1); return; }   // 1-4: a reaction for the room
   e.preventDefault();
   if (e.repeat) return;
   if (hit.l === 'surge') activateSurge(hit.p); else press(hit.p, hit.l, stampOf(e));
@@ -1616,6 +1754,7 @@ function frame() {
           fx(p, {kind: 'bad', lane: l});
           if (st.combo >= 10 && !REDUCED) p.shake = 1;          // a big streak breaking shakes the highway
           g.hit = 'miss'; st.miss++; st.combo = 0; p.crowd -= .045; mute(p); G.dim = 1;
+          if (G.mods?.sudden) p.dead = true;
           if (g.surge !== null) p.phrases[g.surge].broken = true;
         }
         p.ptr[l]++;
@@ -1628,6 +1767,8 @@ function frame() {
     });
     if (p.surgeOn) { p.surge -= dt / G.spb / 32; if (p.surge <= 0) { p.surge = 0; p.surgeOn = false; } }
     p.crowd = Math.min(1, p.crowd);
+    if (p.crowd < .15) p.low = true;                 // was nearly booed off: remembered for the Comeback achievement
+    if (p.dead) { p.failed = true; p.failedAt = t; mute(p); notice(p, 'Sudden death'); continue; }
     if (G.coop) p.crowd = Math.max(-1, p.crowd);    // a band member deep in the red drags the band meter down
     else if (p.crowd <= 0) {
       if (noFail) p.crowd = 0;
@@ -1731,7 +1872,7 @@ function stage(t, e, boost) {
     shade.addColorStop(0, boost ? 'rgba(6,36,33,.35)' : 'rgba(10,6,12,.25)'); shade.addColorStop(1, 'rgba(5,4,5,.7)');
     g2.fillStyle = shade; g2.fillRect(0, 0, W, H);
   }
-  const hues = boost ? ['#56d6c9', '#8fe8ff', '#56d6c9', '#8fe8ff'] : ['#ffd166', '#ff7a8a', '#56d6c9', '#8fa8ff'];
+  const pal = G.pal, hues = boost ? ['#56d6c9', '#8fe8ff', '#56d6c9', '#8fe8ff'] : pal ? [pal[0], pal[1], pal[0], pal[1]] : ['#ffd166', '#ff7a8a', '#56d6c9', '#8fa8ff'];
   g2.globalCompositeOperation = 'lighter';
   const beams = hype > .6 ? 6 : 4, lit = (.5 + .8 * hype) * (1 - .6 * dim);   // two more lights join on a long streak
   for (let i = 0; i < beams; i++) {
@@ -1746,7 +1887,7 @@ function stage(t, e, boost) {
     g2.beginPath(); g2.arc(x0, 4, 7, 0, Math.PI * 2); g2.fill();
   }
   const haze = g2.createRadialGradient(W / 2, H, 0, W / 2, H, H * .8);
-  haze.addColorStop(0, hexA(boost ? '#56d6c9' : '#d8b46c', .08 + .1 * e + .1 * hype)); haze.addColorStop(1, 'rgba(0,0,0,0)');
+  haze.addColorStop(0, hexA(boost ? '#56d6c9' : pal ? pal[0] : '#d8b46c', .08 + .1 * e + .1 * hype)); haze.addColorStop(1, 'rgba(0,0,0,0)');
   g2.fillStyle = haze; g2.fillRect(0, 0, W, H);
   if (hype > .9 && !REDUCED) { g2.fillStyle = `rgba(255,255,255,${.05 * (G.kick || 0) * MIX.beat / 100})`; g2.fillRect(0, 0, W, H); }   // a soft flash on each beat
   g2.globalCompositeOperation = 'source-over';
@@ -2080,7 +2221,7 @@ function highway(p, t, vx, vw, e) {
     let j = k + 1;
     while (j + 1 < lastI && Math.abs(gems[j + 1].t - g.t) <= .001) j++;
     const z = zt(g.t);
-    if (z < z0) continue;
+    if (z < z0 || (z < .34 && G.mods?.hidden && !p.ghost)) continue;
     g2.strokeStyle = 'rgba(255,255,255,.35)'; g2.lineWidth = 7 * Sz(z); g2.lineCap = 'round';
     g2.beginPath(); g2.moveTo(X(g.lane, z), Y(z)); g2.lineTo(X(gems[j].lane, z), Y(z)); g2.stroke();
     k = j;
@@ -2088,8 +2229,11 @@ function highway(p, t, vx, vw, e) {
   for (let k = lastI - 1; k >= p.vis; k--) {
     const g = gems[k], z = zt(g.t);
     if (z < z0 || (g.hit && g.hit !== 'miss')) continue;
-    const rx = wb / L * .38 * Sz(z);
+    const rx = wb / L * .38 * Sz(z), fade = G.mods?.hidden && !p.ghost ? Math.max(0, Math.min(1, (z - .16) / .18)) : 1;   // hidden notes: gone before the line
+    if (!fade) continue;
+    g2.globalAlpha = fade;
     gem(X(g.lane, z), Y(z), rx, rx * .52, g.lane, g.surge !== null, g.hit === 'miss', Sz(z));
+    g2.globalAlpha = 1;
   }
 
   // hit effects
@@ -2156,6 +2300,21 @@ function highway(p, t, vx, vw, e) {
 // behind, so a result has arrived by the time its note reaches the line. (Inside a Claude artifact the room only
 // carries presence, so there it updates about 3 times a second.)
 const GHOST_LAG = .25;
+// Reactions: keys 1-4 during an online song; each floats up over your little highway on the others' screens
+const EMOTES = ['🔥', '👏', '😂', '😱'];
+function sendEmote(i) {
+  if (!G || G.video) return;
+  G.emote = [i, (G.emote?.[1] || 0) + 1];                    // [which, count]: sent with the live play, a new count means a new one
+  G.players[0].emote = {i, t0: performance.now()};
+}
+function emoteAt(em, x, y, size) {
+  const age = em ? (performance.now() - em.t0) / 1800 : 1;
+  if (age >= 1) return;
+  g2.save();
+  g2.globalAlpha = Math.min(1, (1 - age) * 3); g2.font = `${Math.round(size * (1 + .25 * Math.min(1, age * 6)))}px serif`; g2.textAlign = 'center'; g2.textBaseline = 'middle';
+  g2.fillText(EMOTES[em.i], x, y - (REDUCED ? 0 : 30 * age));
+  g2.restore();
+}
 function livePacket(t) {
   const p = G.players[0], gs = p.gems, a = Math.min(p.vis, gs.length);   // p.vis: the first note still on screen
   let r = '';
@@ -2163,7 +2322,7 @@ function livePacket(t) {
     const g = gs[i], c = !g.hit ? '-' : g.hit === 'miss' ? 'm' : g.dropped ? 'd' : g.hit === 'good' ? 'o' : g.hit[0];   // p g o: perfect, great, good
     r += g.holding ? c.toUpperCase() : c;                      // capital: still held
   }
-  return {s: G.liveSeq = (G.liveSeq || 0) + 1, run: G.runId, t: +t.toFixed(3), part: p.part, diff: DIFFS.indexOf(p.D), inst: p.c.inst, n: gs.length, a, r,
+  return {s: G.liveSeq = (G.liveSeq || 0) + 1, run: G.runId, t: +t.toFixed(3), part: p.part, diff: DIFFS.indexOf(p.D), inst: p.c.inst, n: gs.length, a, r, mir: G.mods?.mirror ? 1 : 0, e: G.emote,
           d: p.pressed.reduce((m, on, l) => m | (on ? 1 << l : 0), 0), c: p.stats.combo, b: p.surgeOn ? 1 : 0, f: p.failed ? 1 : 0};
 }
 // what arrives comes from another browser: check its shape before using it
@@ -2172,6 +2331,7 @@ const okLive = lv => lv && typeof lv === 'object' && typeof lv.r === 'string' &&
 function makeGhost(lv, key) {
   const s = LIST[songIdx], inst = S.byId(lv.inst);
   const gems = s.ch ? chGems(s.ch, lv.part, lv.diff) : inst && ['lead', 'bass', 'drums'].includes(lv.part) ? chart(songIdx, lv.diff, inst, lv.part).map(g => ({...g, hit: null, holding: false, dropped: false})) : [];
+  if (lv.mir) for (const g of gems) g.lane = DIFFS[lv.diff].lanes - 1 - g.lane;
   return {ghost: true, key, D: DIFFS[lv.diff], gems, vis: 0, ptr: 0, res: [], q: [], stats: {combo: 0}, flash: Array(5).fill(0), pressed: Array(5).fill(false), sparks: [], surgeOn: false, failed: false};
 }
 function drawGhosts(t, e) {
@@ -2186,11 +2346,12 @@ function drawGhosts(t, e) {
     let gh = G.ghosts.get(peer.id);
     for (const lv of room.liveOf ? room.liveOf(peer.id) : [peer.presence.lv]) {
       if (!okLive(lv) || lv.run !== G.runId) continue;
-      const key = `${lv.part}|${lv.diff}|${lv.inst}`;
+      const key = `${lv.part}|${lv.diff}|${lv.inst}|${lv.mir ? 1 : 0}`;
       if (!gh || gh.key !== key) G.ghosts.set(peer.id, gh = makeGhost(lv, key));
       gh.bad = gh.gems.length !== lv.n;                        // a different chart over there: nothing honest to show
       if (gh.bad || lv.s === gh.seq) continue;
       gh.seq = lv.s;                                           // a new packet: note results now, keys and streak when their moment comes
+      if (Array.isArray(lv.e) && lv.e[1] !== gh.eSeq) { gh.eSeq = lv.e[1]; gh.emote = {i: lv.e[0] & 3, t0: performance.now()}; }
       for (let i = 0; i < lv.r.length; i++) gh.res[lv.a + i] = lv.r[i];
       gh.q.push([lv.t, lv.d | 0, lv.c | 0, !!lv.b, !!lv.f]);
       if (gh.q.length > 80) gh.q.shift();
@@ -2228,6 +2389,7 @@ function drawGhosts(t, e) {
       g2.fillStyle = 'rgba(5,4,5,.65)'; g2.beginPath(); g2.roundRect(x, top + head, pw, ph, [0, 0, 8, 8]); g2.fill();
       g2.fillStyle = '#e5484d'; g2.font = '800 11px Figtree, sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle'; g2.fillText('FAILED', x + pw / 2, top + head + ph / 2, pw - 6);
     }
+    emoteAt(gh.emote, x + pw / 2, top + head + ph * .5, 30);
   });
 }
 
@@ -2278,6 +2440,7 @@ function playerHud(p, t, vx, vw, baseMult) {
   g2.fillStyle = '#2c2529'; g2.beginPath(); g2.roundRect(18, 219, 154, 4, 2); g2.fill();   // how close the next star is
   g2.fillStyle = '#ffd166'; g2.beginPath(); g2.roundRect(18, 219, 154 * sk, 4, 2); g2.fill();
   g2.restore();
+  emoteAt(p.emote, cx - wb / 2 - 22 - 95 * scL, H * .44 - 22, 34);   // your own reaction, over your score
   // Boost and Crowd meters, right of the highway, in their own card (kept clear of the touch Boost button)
   const roomR = vx + vw - (cx + wb / 2) - 24, scR = Math.max(.5, Math.min(1, roomR / 144, H * .5 / 286)), mh = 230, by0 = 18;
   const crowd = G.coop ? G.band : p.crowd, cardY = H * (TOUCH ? .2 : .36);
@@ -2400,12 +2563,14 @@ function topHud(t) {
 // A song's named sections: a tick on the progress bar where each one starts (the whole song only)
 function hudSections() {
   $('h-sec').textContent = '';
+  if (G) G.pal = G.video ? null : LIST[songIdx].pal;         // the stage lights take the cover's colours
   $('h-marks').innerHTML = G?.sections && !G.prac ? G.sections.slice(1).map(s => `<i style="left:${(s.t / G.endT * 100).toFixed(2)}%"></i>`).join('') : '';
 }
 // Practice loops the chosen part until the player leaves; each run's result shows at the start of the next
 function pracAgain() {
   const prac = G.prac;
   prac.last = pctOf(G.players[0]); prac.runs = (prac.runs || 0) + 1; prac.top = Math.max(prac.top || 0, prac.last);
+  if (prac.last === 100 && G.players[0].gems.length >= 10) unlock('prac100');
   playCH(.6, null, prac);
 }
 function startPractice(a, b) {
@@ -2434,8 +2599,79 @@ function sectionRows(p) {
 }
 
 // ---------- Career: totals and achievements, kept in this browser ----------
-const career = {songs: 0, notes: 0, perfect: 0, time: 0, fc: 0, streak: 0, solos: 0, boosts: 0, ...load('rock-career', {})};
+const career = {songs: 0, notes: 0, perfect: 0, time: 0, fc: 0, streak: 0, solos: 0, boosts: 0, online: 0, meme: 0, anime: 0, ...load('rock-career', {})};
 const ach = load('rock-ach', {});
+const unlock = id => { if (!ach[id]) { ach[id] = Date.now(); save('rock-ach', ach); } };   // for achievements earned outside a song's results
+// The last 10 runs of each song, part and level: [when, score, % hit, stars]
+const hist = load('rock-hist', {});
+function histLine() {
+  const runs = hist[bestKey(songIdx, cfg[0])] || [], el = $('d-hist');
+  if (runs.length < 2) { el.replaceChildren(); return; }
+  const w = 220, h = 40, lo = Math.max(0, Math.min(...runs.map(r => r[2])) - 8);
+  const x = i => (6 + i * (w - 12) / (runs.length - 1)).toFixed(1), y = p => (h - 6 - (p - lo) / Math.max(1, 100 - lo) * (h - 12)).toFixed(1);
+  // numbers only, so this markup is safe to build as text
+  el.innerHTML = `<span>Your last ${runs.length} runs: ${runs[0][2]}% → <b>${runs.at(-1)[2]}%</b></span>
+    <svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="Notes hit in your last ${runs.length} runs: ${runs.map(r => r[2] + '%').join(', ')}">
+    <polyline points="${runs.map((r, i) => `${x(i)},${y(r[2])}`).join(' ')}"/>${runs.map((r, i) => `<circle cx="${x(i)}" cy="${y(r[2])}" r="${i === runs.length - 1 ? 4 : 2.5}"><title>${new Date(r[0]).toLocaleDateString()}: ${r[2]}%, ${Number(r[1]).toLocaleString()} points</title></circle>`).join('')}</svg>`;
+}
+// ---------- Daily song: one library song a day (the same on every PC with the same library) and a goal ----------
+const dayKey = (off = 0) => { const d = new Date(Date.now() + off * 864e5); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const daily = {last: '', streak: 0, ...load('rock-daily', {})};
+const dailyStreak = () => (daily.last === dayKey() || daily.last === dayKey(-1) ? daily.streak : 0);   // a skipped day starts over
+const DAILY_GOALS = [['earn 4 stars or more', r => r.stars >= 4], ['hit 90% of the notes', r => r.pct >= 90], ['finish with 10 misses or fewer', r => r.st.miss <= 10]];
+function dailyPick() {
+  const pool = LIST.filter(s => s.ch && s.local).sort((a, b) => (a.id < b.id ? -1 : 1));
+  if (!pool.length) return null;
+  const h = parseInt(hashStr('daily ' + dayKey()), 36);
+  return {s: pool[h % pool.length], goal: DAILY_GOALS[(h >>> 8) % DAILY_GOALS.length]};
+}
+function renderDaily() {
+  const d = dailyPick();
+  $('daily').hidden = !d || mode === 'video';
+  if (!d) return;
+  const n = dailyStreak();
+  $('daily-text').textContent = `Today’s song: ${d.s.title} — ${d.s.band}. Goal: ${d.goal[0]}.${n ? ` Streak: ${n} day${n > 1 ? 's' : ''}.` : ''}`;
+  $('daily-go').textContent = daily.last === dayKey() ? '✓ Done today' : 'Go to it';
+}
+$('daily-go').addEventListener('click', () => {
+  const d = dailyPick(), i = d ? LIST.indexOf(d.s) : -1;
+  if (i < 0) return;
+  songIdx = i; detail(); loadWatch();
+  $('g-songs').querySelector('[aria-current=true]')?.scrollIntoView({block: 'center'});
+});
+// ---------- Backup: everything the game keeps in this browser, in one file. Never the GitHub key. ----------
+const backupKey = k => /^rock-[a-z0-9-]+$/.test(k) && k !== 'rock-gh';
+let pendingBackup = null;
+$('ca-save').addEventListener('click', () => {
+  const data = {};
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (backupKey(k)) data[k] = localStorage.getItem(k); }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({app: 'rock-stage', saved: new Date().toISOString(), data})], {type: 'application/json'}));
+  a.download = `rock-stage-backup-${dayKey()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  $('ca-msg').textContent = 'Backup saved to your downloads. Load it in another browser from this same window.';
+});
+$('ca-file').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = ''; pendingBackup = null; $('ca-apply').hidden = true;
+  if (!f) return;
+  try {
+    const o = JSON.parse(await f.text()), keys = o && o.app === 'rock-stage' && o.data && typeof o.data === 'object' ? Object.keys(o.data).filter(k => backupKey(k) && typeof o.data[k] === 'string') : [];
+    if (!keys.length) throw new Error('empty');
+    for (const k of keys) JSON.parse(o.data[k]);             // every saved value is JSON: a broken one refuses the whole file
+    pendingBackup = Object.fromEntries(keys.map(k => [k, o.data[k]]));
+    const when = new Date(o.saved);
+    $('ca-msg').textContent = `This backup${isNaN(when) ? '' : ' from ' + when.toLocaleDateString()} holds ${keys.length} saved items. Loading it replaces the scores and settings in this browser.`;
+    $('ca-apply').hidden = false;
+  } catch { $('ca-msg').textContent = 'That file isn’t a Rock stage backup.'; }
+});
+$('ca-apply').addEventListener('click', () => {
+  if (!pendingBackup) return;
+  for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (backupKey(k)) localStorage.removeItem(k); }
+  for (const k in pendingBackup) localStorage.setItem(k, pendingBackup[k]);
+  location.reload();
+});
 const fiveCount = () => { progOf(''); return [...prog.values()].filter(p => p.stars >= 5).length; };
 // [id, name, how to earn it, test(career, this run), progress(career) -> [now, goal]]
 const ACH = [
@@ -2459,17 +2695,41 @@ const ACH = [
   ['boost5', 'Turbo', 'Use Boost 5 times in one song', (c, r) => r.boosts >= 5],
   ['long', 'Marathon', 'Finish a song longer than 7 minutes', (c, r) => r.done && r.len >= 420],
   ['sharp', 'Metronome', 'Finish with 90% of your hits Perfect (100 notes or more)', (c, r) => r.done && r.sharp],
-  ['band', 'Bandmates', 'Finish a co-op song with someone', (c, r) => r.done && r.coop]
+  ['band', 'Bandmates', 'Finish a co-op song with someone', (c, r) => r.done && r.coop],
+  ['onwin', 'Battle of the bands', 'Win an online versus song', () => false],
+  ['on10', 'Touring band', 'Finish 10 songs online', c => c.online >= 10, c => [c.online, 10]],
+  ['set3', 'Short set', 'Finish a setlist of 3 songs or more', (c, r) => r.set >= 3],
+  ['set5', 'Full show', 'Finish a setlist of 5 songs or more', (c, r) => r.set >= 5],
+  ['daily1', 'Song of the day', 'Complete a daily song', (c, r) => r.daily >= 1],
+  ['daily7', 'A week on the road', 'Complete the daily song 7 days in a row', (c, r) => r.daily >= 7, () => [dailyStreak(), 7]],
+  ['sudden', 'Nerves of steel', 'Finish a song in sudden death', (c, r) => r.done && !!r.mods.sudden],
+  ['blind', 'Blindfolded', 'Earn 4 stars with hidden notes', (c, r) => r.done && !!r.mods.hidden && r.stars >= 4],
+  ['fast', 'Overdrive', 'Finish a song at 125% speed', (c, r) => r.done && r.mods.speed >= 1.25],
+  ['mirror', 'Mirror image', 'Earn 4 stars with mirror lanes', (c, r) => r.done && !!r.mods.mirror && r.stars >= 4],
+  ['meme10', 'Meme lord', 'Finish 10 meme songs', c => c.meme >= 10, c => [c.meme, 10]],
+  ['anime10', 'Opening theme', 'Finish 10 anime songs', c => c.anime >= 10, c => [c.anime, 10]],
+  ['encore', 'Encore', 'Play the same song 5 times', (c, r) => r.plays >= 5],
+  ['comeback', 'Comeback', 'Earn 3 stars after the crowd nearly booed you off', (c, r) => r.done && r.low && r.stars >= 3],
+  ['prac100', 'Rehearsed', 'Hit every note of a practice run', () => false],
+  ['calib', 'In tune', 'Run the timing calibration test', () => false],
+  ['fav10', 'Collector', 'Mark 10 songs as favorites', () => false, () => [Object.keys(fav).length, 10]]
 ];
 // After a run: add it to the totals and return the achievements it unlocked
-function careerUpdate(r) {
+function careerUpdate(r, extra = {}) {
   const st = r.st, done = !r.p.failed, hits = st.perfect + st.great + st.good, solos = (r.p.solos || []).filter(s => s.boomT != null).length;
   career.notes += hits; career.perfect += st.perfect; career.boosts += st.surges; career.solos += solos;
   career.time += Math.max(0, Math.min(G.lastT, G.endT)); career.streak = Math.max(career.streak, st.max);
   const fc = done && r.pct === 100 && st.over === 0;
-  if (done) { career.songs++; if (fc) career.fc++; }
+  if (done) {
+    career.songs++;
+    if (fc) career.fc++;
+    const cat = !G.video && LIST[songIdx].cat;
+    if (cat === 'meme') career.meme++;
+    if (cat === 'anime') career.anime++;
+    if (mode === 'online' && room && roomPeers.length > 1) career.online++;
+  }
   save('rock-career', career);
-  const run = {done, fc, stars: r.stars, max: st.max, diff: DIFFS.indexOf(r.p.D), len: G.video ? 0 : G.endT, boosts: st.surges, solo: solos > 0,
+  const run = {mods: G.mods || {}, low: !!r.p.low, set: extra.set || 0, daily: extra.daily || 0, plays: extra.plays || 0, done, fc, stars: r.stars, max: st.max, diff: DIFFS.indexOf(r.p.D), len: G.video ? 0 : G.endT, boosts: st.surges, solo: solos > 0,
                sharp: hits >= 100 && st.perfect / hits >= .9, coop: !!G.coop && (G.players.length > 1 || (mode === 'online' && room && roomPeers.length > 1))};
   const fresh = ACH.filter(([id, , , test]) => !ach[id] && test(career, run));
   for (const [id] of fresh) ach[id] = Date.now();
@@ -2501,10 +2761,31 @@ function finish() {
     const fc = !p.failed && pct === 100 && st.over === 0;
     if (isBest) best[key] = {score, stars, pct, fc: fc || !!best[key]?.fc}; else if (fc && best[key]) best[key].fc = true;
     if (isBest || fc) { save('rock-best2', best); prog = null; }
-    return {p, st, pct, stars, score, isBest};
+    (hist[key] ||= []).push([Date.now(), score, pct, stars]);
+    if (hist[key].length > 10) hist[key].shift();
+    return {p, st, pct, stars, score, isBest, plays: hist[key].length};
   });
-  const solo = rows.length === 1, r0 = rows[0];
-  $('r-ach').innerHTML = careerUpdate(r0).map(([, name, how]) => `<p><b>Achievement unlocked: ${name}</b><span>${how}</span></p>`).join('');
+  save('rock-hist', hist);
+  const solo = rows.length === 1, r0 = rows[0], extra = {set: 0, plays: r0.plays};
+  const dp = !G.video && dailyPick();
+  if (dp && dp.s === s && !r0.p.failed && daily.last !== dayKey() && dp.goal[1](r0)) {   // today's song, goal met
+    daily.streak = dailyStreak() + 1; daily.last = dayKey(); save('rock-daily', daily); extra.daily = daily.streak;
+  }
+  if (setRun) {                                              // one more song of the setlist done
+    setRun.rows.push({title: s.title, score: r0.score, pct: r0.pct, failed: r0.p.failed});
+    const n = setRun.ids.length, last = setRun.i + 1 >= n || r0.p.failed, h = document.createElement('h5'), ol = document.createElement('ol'), tot = document.createElement('p');
+    h.textContent = r0.p.failed ? 'The setlist ends here' : last ? 'Setlist complete!' : `Setlist · song ${setRun.i + 1} of ${n}`;
+    ol.append(...setRun.rows.map(r => { const li = document.createElement('li'); li.textContent = `${r.title} — ${r.score.toLocaleString()} · ${r.pct}%${r.failed ? ' · failed' : ''}`; return li; }));
+    tot.textContent = `Total: ${setRun.rows.reduce((a, r) => a + r.score, 0).toLocaleString()}`;
+    $('r-set').replaceChildren(h, ol, tot);
+    $('r-retry').textContent = last ? 'Play again' : `Next song (${setRun.i + 2} of ${n})`;
+    if (last) { if (!r0.p.failed) extra.set = setRun.rows.length; setRun = null; }
+  } else {
+    $('r-set').replaceChildren();
+    $('r-retry').textContent = mode === 'online' && room ? 'Rematch for the room' : 'Play again';
+  }
+  $('r-ach').innerHTML = (extra.daily ? `<p><b>Daily song done!</b><span>Streak: ${extra.daily} day${extra.daily > 1 ? 's' : ''}</span></p>` : '')
+    + careerUpdate(r0, extra).map(([, name, how]) => `<p><b>Achievement unlocked: ${name}</b><span>${how}</span></p>`).join('');
   if (G.coop) {
     $('r-head').textContent = r0.p.failed ? `The band failed at ${Math.round(r0.p.failedAt / G.endT * 100)}%` : 'Band complete!';
   } else if (solo) {
@@ -2513,7 +2794,7 @@ function finish() {
     const w = rows.slice().sort((a, b) => b.score - a.score)[0];
     $('r-head').textContent = rows[0].score === rows[1].score ? 'A tie!' : `Player ${w.p.k + 1} wins!`;
   }
-  $('r-song').textContent = `${s.title}${solo ? ` · ${r0.p.D.label}${G.video ? '' : ' · ' + r0.p.inst.title}` : ''}${G.coop ? ` · Band score ${Math.floor(bandScore()).toLocaleString()}` : ''}`;
+  $('r-song').textContent = `${s.title}${solo ? ` · ${r0.p.D.label}${G.video ? '' : ' · ' + r0.p.inst.title}` : ''}${G.coop ? ` · Band score ${Math.floor(bandScore()).toLocaleString()}` : ''}${modText(G.mods)}`;
   $('r-players').innerHTML = rows.map(r => `<div class="r-card">
       ${solo ? '' : `<h4>Player ${r.p.k + 1}</h4><p class="r-sub">${r.p.inst.title} · ${r.p.D.label}</p>`}
       <div class="r-grade g-${grade(r)}">${grade(r)}</div>
@@ -2524,7 +2805,7 @@ function finish() {
         .map(([k, v]) => `<li><b>${v}</b>${k}</li>`).join('')}</ul>${timingLine(r.st)}${sectionRows(r.p)}</div>`).join('');
   $('r-players').querySelectorAll('[data-sec]').forEach(b => { b.firstChild.textContent = G.sections[+b.dataset.sec].name; });   // names come from files: text only
   if (mode === 'online' && room) {
-    presence({st: 'done', score: r0.score, pct: r0.pct, stars: r0.stars});
+    presence({st: 'done', score: r0.score, pct: r0.pct, stars: r0.stars, max: r0.st.max});
     renderBoard($('r-board'));
   }
   $('r-board').hidden = !(mode === 'online' && room);
@@ -2909,28 +3190,42 @@ $('o-nick').value = nick;
 const direct = typeof RTCPeerConnection === 'function' ? {join: p2pJoin} : null;
 const roomReady = window.claude && window.claude.use ? window.claude.use('room') : Promise.resolve(direct);
 roomReady.then(r => { roomApi = r; onlineStatus(); }, () => onlineStatus());
+// An invite link (…?room=code) opens the game straight in that room
+const invited = (new URLSearchParams(location.search).get('room') || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+if (invited) roomReady.then(() => { $('games-btn').click(); mode = 'online'; $('o-code').value = invited; detail(); loadWatch(); if (roomApi && !room) $('o-join').click(); }, () => {});
 function onlineStatus(text) {
   $('o-status').textContent = text || (room ? `In room ${room.name.replace(/^rock-/, '')}. Pick a song and start it for everyone.`
     : roomApi ? `Pick a nickname and a room code, then join. Up to ${ROOM_MAX} players who join the same code play against each other.`
     : 'This browser can’t play online. Use 2 players here instead.');
   $('o-join').textContent = room ? 'Leave room' : 'Join room';
   $('o-join').disabled = !roomApi;
+  $('o-tools').hidden = !room;
 }
 function connectRoom() { onlineStatus(); }
+let ready = false;                                           // "I'm ready" in the lobby; a song starting clears it
+const showReady = () => { $('o-ready').textContent = ready ? '✓ Ready (click to undo)' : 'I’m ready'; $('o-ready').setAttribute('aria-pressed', ready); };
 function presence(patch) {
   if (!room) return;
-  room.presence({nick: nick.slice(0, 24), ...patch}).catch(() => {});
+  if (patch.st === 'play' && ready) { ready = false; showReady(); }
+  room.presence({nick: nick.slice(0, 24), rdy: ready, ...patch}).catch(() => {});
 }
+$('o-ready').addEventListener('click', () => { ready = !ready; showReady(); presence({}); });
+$('o-invite').addEventListener('click', async () => {
+  if (!room) return;
+  const link = `${location.origin}${location.pathname}?room=${room.name.replace(/^rock-/, '')}`;
+  try { await navigator.clipboard.writeText(link); onlineStatus('Invite link copied. Send it to your friends: it opens the game in this room.'); }
+  catch { onlineStatus('Copy this link for your friends: ' + link); }
+});
 $('o-nick').addEventListener('change', e => { nick = e.target.value.trim().slice(0, 24) || nick; save('rock-nick', nick); presence({}); });
 $('o-join').addEventListener('click', async () => {
   if (!roomApi) return;
-  if (room) { await room.leave().catch(() => {}); room = null; roomPeers = []; renderPeers(); onlineStatus(); detail(); return; }
+  if (room) { await room.leave().catch(() => {}); room = null; roomPeers = []; ready = false; showReady(); renderPeers(); onlineStatus(); detail(); return; }
   const code = $('o-code').value.trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
   if (!code) { onlineStatus('Type a room code first (letters and numbers).'); return; }
   onlineStatus('Joining…');
   try {
     room = await roomApi.join('rock-' + code);
-    room.onPeers(ch => { roomPeers = ch.peers; renderPeers(); checkStart(); if (G) renderBoard(); }, () => { room = null; onlineStatus('The room closed. Join again.'); });
+    room.onPeers(ch => { roomPeers = ch.peers; renderPeers(); checkStart(); if (G) renderBoard(); else if (!$('g-result').hidden && !$('r-board').hidden) renderBoard($('r-board')); }, () => { room = null; onlineStatus('The room closed. Join again.'); });
     presence({st: 'lobby', inst: S.byId(cfg[0].inst).title, diff: DIFFS[cfg[0].diff].label});
     onlineStatus(); detail();
   } catch (e) {
@@ -2944,24 +3239,32 @@ function renderPeers() {
   ul.innerHTML = '';
   for (const p of roomPeers) {
     const li = document.createElement('li'), pr = p.presence;
-    li.textContent = `${peerName(p)}${p.isMe ? ' (you)' : ''} · ${pr.st === 'play' ? 'playing' : pr.st === 'done' ? 'finished' : 'in the lobby'}${typeof pr.inst === 'string' ? ' · ' + pr.inst.slice(0, 24) : ''}`;
+    li.textContent = `${peerName(p)}${p.isMe ? ' (you)' : ''} · ${pr.st === 'play' ? 'playing' : pr.st === 'done' ? 'finished' : 'in the lobby'}${pr.rdy === true && pr.st !== 'play' ? ' · ready ✓' : ''}${typeof pr.inst === 'string' ? ' · ' + pr.inst.slice(0, 24) : ''}`;
     ul.append(li);
   }
 }
 function renderBoard(el = $('g-board')) {
   const rows = roomPeers.filter(p => G ? p.presence.run === G.runId : p.presence.run === lastStart)
-    .map(p => ({name: peerName(p), me: p.isMe, score: Number(p.presence.score) || 0, pct: Number(p.presence.pct) || 0, st: p.presence.st}))
+    .map(p => ({name: peerName(p), me: p.isMe, score: Number(p.presence.score) || 0, pct: Number(p.presence.pct) || 0, st: p.presence.st, stars: Math.max(0, Math.min(5, Number(p.presence.stars) || 0)), max: Number(p.presence.max) || 0}))
     .sort((a, b) => b.score - a.score);
   el.innerHTML = '';
+  // on the results screen everyone gets a card; the winner's is crowned once all have finished (versus only)
+  const cards = el.id === 'r-board', coop = G?.coop || (!G && teamMode === 'coop'), won = cards && !coop && rows.length > 1 && rows.every(r => r.st !== 'play');
+  el.classList.toggle('cards', cards);
   const h = document.createElement('h4');
   h.textContent = G?.coop || (!G && teamMode === 'coop') ? `Band · ${rows.reduce((a, r) => a + r.score, 0).toLocaleString()}` : 'Room';
   el.append(h);
   rows.forEach((r, i) => {
     const d = document.createElement('div');
-    d.className = r.me ? 'me' : '';
-    d.textContent = `${i + 1}. ${r.name}${r.me ? ' (you)' : ''} — ${r.score.toLocaleString()} · ${r.pct}%${r.st === 'failed' ? ' · failed' : ''}`;
+    d.className = (cards ? 'ob ' : '') + (r.me ? 'me' : '') + (won && i === 0 ? ' win' : '');
+    if (cards) {
+      for (const [tag, text] of [['b', `${won && i === 0 ? '👑 ' : ''}${r.name}${r.me ? ' (you)' : ''}`], ['span', r.st === 'play' ? 'still playing…' : starText(r.stars)], ['strong', r.score.toLocaleString()], ['small', `${r.pct}% · streak ${r.max}`]]) {
+        const x = document.createElement(tag); x.textContent = text; d.append(x);   // names come from other players: text only
+      }
+    } else d.textContent = `${i + 1}. ${r.name}${r.me ? ' (you)' : ''} — ${r.score.toLocaleString()} · ${r.pct}%${r.st === 'failed' ? ' · failed' : ''}`;
     el.append(d);
   });
+  if (won && rows[0].me) unlock('onwin');
 }
 // Songs from the song library (local folder or GitHub) exist on every page that opened the same library
 const shareable = s => !s.imported || !!(s.ch && s.local);
