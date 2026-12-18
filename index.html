@@ -149,7 +149,21 @@ input[type=checkbox]{accent-color:var(--gold);width:18px;height:18px}
 #g-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
 .hud{position:absolute;inset:0;pointer-events:none}
 .h-top{position:absolute;top:0;left:0;right:0;padding:8px 16px;color:var(--muted);font-size:14px}
-.h-prog{height:4px;background:#2a2427;border-radius:2px;margin-top:6px;overflow:hidden}
+.h-prog{position:relative;height:4px;background:#2a2427;border-radius:2px;margin-top:6px;overflow:hidden}
+#h-marks i{position:absolute;top:0;width:2px;height:100%;background:#141113}
+#h-sec{float:right;color:var(--gold);font-weight:600}
+#h-sec.in{animation:secin .5s cubic-bezier(.23,1,.32,1)}
+@keyframes secin{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){#h-sec.in{animation:none}}
+.r-secs{margin-top:14px;display:grid;gap:4px;max-height:240px;overflow-y:auto;text-align:left}
+.r-secs h5{margin:0 0 4px;font-size:13px;color:var(--gold)}
+.r-secs h5 span{color:var(--muted);font-weight:400}
+.r-secs button{display:grid;grid-template-columns:minmax(0,1fr) 90px 44px;align-items:center;gap:10px;min-height:32px;padding:2px 10px;border-radius:8px;background:#ffffff08;border:1px solid #ffffff0d;font-size:13px;text-align:left}
+.r-secs button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.r-secs button>i{height:6px;border-radius:3px;background:#2a2427;overflow:hidden}
+.r-secs button>i>i{display:block;height:100%;background:var(--c)}
+.r-secs button b{text-align:right;color:var(--c)}
+.r-secs .hi{--c:#3fbf6f}.r-secs .mid{--c:#f2c94c}.r-secs .lo{--c:#e5484d}
 #h-prog{height:100%;width:0;background:var(--gold)}
 #g-board,#r-board{min-width:220px;padding:10px 14px;border-radius:12px;background:#141113e6;border:1px solid var(--line);font-size:14px;color:var(--muted);display:grid;gap:4px}
 #g-board{position:absolute;top:40px;right:16px;pointer-events:none}
@@ -196,6 +210,30 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #gh-panel{margin-bottom:10px}
 #ctl{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
 #ctl[hidden]{display:none!important}
+#career{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
+#career h4{margin:16px 0 8px;color:var(--gold);font-size:14px}
+#ca-stats,#ca-ach{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+#ca-stats{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+#ca-stats li{display:grid;gap:2px;padding:10px 6px;border-radius:12px;background:#ffffff08;border:1px solid #ffffff0d;font-size:12px;color:var(--muted);text-align:center}
+#ca-stats b{font-size:20px;color:var(--ink)}
+#ca-ach{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+#ca-ach li{display:grid;gap:3px;align-content:start;padding:10px 12px;border-radius:12px;background:#ffffff06;border:1px solid #ffffff0d;font-size:13px;color:var(--muted)}
+#ca-ach b{color:var(--muted);font-size:15px}
+#ca-ach li.got{border-color:#d8b46c66;background:#d8b46c12}
+#ca-ach li.got b{color:var(--gold)}
+#ca-ach em{font-style:normal;font-size:12px}
+#ca-ach li>i{height:4px;border-radius:2px;background:#2a2427;overflow:hidden}
+#ca-ach li>i>i{display:block;height:100%;background:var(--gold)}
+#r-ach{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px}
+#r-ach p{margin:0;display:grid;gap:2px;padding:8px 16px;border-radius:12px;border:1px solid var(--gold);background:#d8b46c1a;font-size:13px;color:var(--muted);animation:secin .5s cubic-bezier(.23,1,.32,1) backwards .6s}
+#r-ach b{color:var(--gold)}
+@media (prefers-reduced-motion:reduce){#r-ach p{animation:none}}
+#cal{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
+.cal-card{width:min(520px,100%);display:grid;gap:12px}
+.cal-card label{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px}
+.cal-card input{flex:1}
+#cal-dot{justify-self:center;width:96px;height:96px;min-height:0;padding:0;border-radius:50%;border:3px solid var(--gold);background:#2a2427}
+#cal-msg{min-height:42px;text-align:center;color:var(--ink)}
 .ctl-card{width:min(1120px,100%);max-height:100%;overflow:auto;padding:16px 20px;border:1px solid var(--line);border-radius:16px;background:#141113f5}
 .ctl-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
 .ctl-head h3{margin:0;font:600 30px "Cormorant Garamond",Georgia,serif}
@@ -211,7 +249,9 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #s-bar{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0 10px;background:linear-gradient(#0b090bf0 75%,#0b090b00)}
 #s-q{flex:1 1 220px;font:16px Figtree,sans-serif;color:var(--ink);background:#1d181b;border:1px solid #4a4044;border-radius:999px;min-height:44px;padding:0 18px}
 #s-q:focus{border-color:var(--gold);outline:none}
-#s-sort,#s-cat{border-radius:999px}
+#s-sort,#s-cat,#s-show,#s-rand{border-radius:999px}
+#d-fav{justify-self:start;min-height:36px;padding:0 14px;border-radius:999px;font-size:14px}
+#d-fav[aria-pressed=true]{color:var(--gold);border-color:var(--gold)}
 #s-count{color:var(--muted);font-size:13px}
 #g-songs .letter{position:sticky;top:var(--sbar,62px);z-index:1;margin:8px 0 2px;padding:2px 10px;width:max-content;border-radius:6px;background:var(--gold);color:#1b1416;font:800 14px Figtree,sans-serif}
 #g-songs .none{color:var(--muted);padding:16px}
@@ -452,6 +492,8 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <input id="s-q" type="search" placeholder="Search band or song" aria-label="Search band or song" autocomplete="off">
           <select id="s-sort" aria-label="Sort songs"><option value="default">As listed</option><option value="band">Band A–Z</option><option value="title">Song A–Z</option></select>
           <select id="s-cat" aria-label="Show songs"><option value="all">All songs</option><option value="anime">Anime</option><option value="meme">Memes</option></select>
+          <select id="s-show" aria-label="Filter by your progress"><option value="all">Everything</option><option value="fav">Favorites</option><option value="recent">Recently played</option><option value="new">Not played yet</option><option value="stars">Under 5 stars</option><option value="fc">No full combo yet</option></select>
+          <button id="s-rand" title="Pick a random song from this list">Random</button>
           <span id="s-count"></span>
         </div>
         <ol id="g-songs" aria-label="Songs"></ol>
@@ -467,6 +509,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
         <div id="d-cover"></div>
         <h3 id="d-title"></h3>
         <p id="d-band"></p>
+        <button id="d-fav" aria-pressed="false">♡ Add to favorites</button>
         <p id="d-meta"></p>
         <div id="v-panel" class="panel" hidden>
           <label>YouTube video or playlist link <input id="v-url" type="text" placeholder="https://www.youtube.com/watch?v=…&amp;list=…"></label>
@@ -478,7 +521,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <button id="v-remove" hidden>Remove this video</button>
         </div>
         <p class="who" id="p1-who">Player 1</p>
-        <div id="d-diffs" role="radiogroup" aria-label="Difficulty"></div> <label id="d-speed-label">Note speed <select id="d-speed" aria-label="Note speed"><option value="-0.25">25% faster</option><option value="-0.2">20% faster</option><option value="-0.15">15% faster</option><option value="-0.1">10% faster</option><option value="-0.05">5% faster</option><option value="0" selected>Normal</option><option value="0.05">5% slower</option><option value="0.1">10% slower</option><option value="0.15">15% slower</option><option value="0.2">20% slower</option><option value="0.25">25% slower</option></select></label>
+        <div id="d-diffs" role="radiogroup" aria-label="Difficulty"></div> <label id="d-skin-label">Highway <select id="d-skin" aria-label="Highway look"></select></label> <label id="d-speed-label">Note speed <select id="d-speed" aria-label="Note speed"><option value="-0.25">25% faster</option><option value="-0.2">20% faster</option><option value="-0.15">15% faster</option><option value="-0.1">10% faster</option><option value="-0.05">5% faster</option><option value="0" selected>Normal</option><option value="0.05">5% slower</option><option value="0.1">10% slower</option><option value="0.15">15% slower</option><option value="0.2">20% slower</option><option value="0.25">25% slower</option></select></label>
         <div class="pair" id="p1-pair">
           <label>Instrument <select id="d-inst"></select></label>
           <label>Part <select id="d-part"></select></label>
@@ -504,11 +547,24 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
         <label id="ch-sync" hidden>Sync offset <input id="ch-offset" type="range" min="-0.3" max="0.3" step="0.01" value="0"> <output id="ch-off">0 ms</output></label>
         <div class="mix" aria-label="Sound and light"></div>
         <label class="nofail"><input id="d-nofail" type="checkbox"> Can’t-lose mode: keep playing however many notes you miss</label>
+        <label class="nofail"><input id="d-preview" type="checkbox"> Play a short preview when I pick a song</label>
         <button id="d-play" class="games">Play</button>
         <p id="d-load"></p>
+        <div id="d-prac" class="panel" hidden>
+          <b>Practice a part</b>
+          <div class="pair">
+            <label>From <select id="pr-from"></select></label>
+            <label>To the end of <select id="pr-to"></select></label>
+          </div>
+          <label>Speed <select id="pr-rate"><option value="1">100%</option><option value="0.9">90%</option><option value="0.8">80%</option><option value="0.7">70%</option><option value="0.6">60%</option><option value="0.5">50%</option></select></label>
+          <button id="pr-start">Practise this part</button>
+          <p class="g-help">The part loops until you leave: <kbd>P</kbd> pauses. Slower speeds also lower the pitch. Practice never counts for scores.</p>
+        </div>
         <p class="g-help" id="d-keys"></p>
         <p class="g-help" id="pad-status"></p>
         <button id="d-controls">Controls: keys and controller</button>
+        <button id="d-career">Career and achievements</button>
+        <button id="d-cal">Timing calibration: <span id="d-cal-now">0 ms</span></button>
         <p class="g-help">Press two or three keys at once for chords and keep holding long notes. Hit every white note in a phrase to fill Boost, then press <kbd>Space</kbd> for double points. <kbd>P</kbd> pauses; arrows and <kbd>Enter</kbd> work in this list.</p>
         <button id="d-remove" hidden>Remove this imported song</button>
       </aside>
@@ -524,10 +580,32 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
     </div>
   </div>
 
+  <div id="career" hidden role="dialog" aria-label="Career and achievements">
+    <div class="ctl-card">
+      <div class="ctl-head"><h3>Career</h3><button id="ca-close" class="games">Done</button></div>
+      <ul id="ca-stats"></ul>
+      <h4>Achievements</h4>
+      <ul id="ca-ach"></ul>
+      <p class="g-help">Kept in this browser only. Practice runs don’t count.</p>
+    </div>
+  </div>
+
+  <div id="cal" hidden role="dialog" aria-label="Timing calibration">
+    <div class="ctl-card cal-card">
+      <div class="ctl-head"><h3>Timing calibration</h3><button id="cal-close" class="games">Done</button></div>
+      <p class="g-help">For speakers or headsets that play a little late (Bluetooth usually does). Press Start, then tap <kbd>Space</kbd> on every click you hear, like clapping along. One setting covers every song.</p>
+      <button id="cal-dot" aria-label="Tap here on each click"></button>
+      <p id="cal-msg" class="g-help" role="status"></p>
+      <button id="cal-start" class="games">Start the test</button>
+      <label>Delay <input id="cal-range" type="range" min="-0.3" max="0.3" step="0.005" value="0"> <output id="cal-out">0 ms</output></label>
+      <p class="g-help">By hand: if notes reach the line before you hear them, move it right; if after, move it left.</p>
+    </div>
+  </div>
+
   <div id="g-play" hidden>
     <div id="g-video"></div>
     <canvas id="g-canvas"></canvas>
-    <div class="hud"><div class="h-top"><span id="h-song"></span><div class="h-prog"><div id="h-prog"></div></div></div></div>
+    <div class="hud"><div class="h-top"><span id="h-song"></span><b id="h-sec"></b><div class="h-prog"><div id="h-prog"></div><div id="h-marks"></div></div></div></div>
     <div id="g-board" hidden></div>
     <button id="t-pause" class="touch-only" aria-label="Pause">II</button>
     <button id="t-boost" class="touch-only" aria-label="Boost">BOOST</button>
@@ -540,15 +618,16 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
     <canvas id="r-confetti"></canvas>
     <p id="r-head"></p>
     <p id="r-song"></p>
+    <div id="r-ach" role="status"></div>
     <div id="r-players"></div>
     <div id="r-board" hidden></div>
     <div class="row"><button id="r-retry" class="games">Play again</button><button id="r-songs">Song list</button></div>
   </div>
 </section>
 
-<script src="songs.js?v=20261217m"></script>
-<script src="views.js?v=20261217m"></script>
-<script src="app.js?v=20261217m"></script>
-<script src="game.js?v=20261217m"></script>
+<script src="songs.js?v=20261218d"></script>
+<script src="views.js?v=20261218d"></script>
+<script src="app.js?v=20261218d"></script>
+<script src="game.js?v=20261218d"></script>
 </body>
 </html>
