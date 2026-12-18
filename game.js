@@ -18,6 +18,9 @@
   - Lyrics from the chart shown as they are sung, a whammy on held notes, a watch mode where the game plays itself,
     a 3-2-1 count when a pause ends, the song's own backdrop and an intro card, note skins, a share picture.
   - Player level, low-effects and colour-blind modes; the song panel in four tabs; Portuguese through i18n.js.
+  - A first-time tutorial, a speed trainer in Practice, relaxed/normal/strict timing; online: reconnecting after a
+    drop, lobby chat, spectators, friends' best scores; a venue picture for each rank; stats charts and band mastery;
+    several GitHub repositories read as one library.
   - Solos (chart solo markers, built-in solo sections) show the % hit beside the highway.
   - Recorded songs keep their chart's named sections: shown as you play, scored one by one in the results,
     and loopable in Practice (any stretch, 50-100% speed).
@@ -41,6 +44,7 @@ const DIFFS = [
 ];
 const COLORS = ['#56d6c9', '#ff7a8a', '#ffd166', '#8fa8ff', '#ff9f43'];
 const WIN = {perfect: .0504, great: .0945, good: .1386};
+const WIN_BASE = {...WIN}, WIN_K = {relaxed: 1.3, normal: 1, strict: .7};   // Challenges > Timing widens or narrows every window
 const CHORD_GRACE = .08;   // extra time for the other fingers of a chord once one of its notes is hit   // seconds either side of the line (20% wider than the first version, a bit friendlier)
 const COUNT = 4;                                      // count-in beats
 const DRUM_LANE = {kick: 0, snare: 1, hhc: 2, hho: 2, tom1: 3, tom2: 3, tom3: 3, crash: 4, ride: 4};
@@ -60,8 +64,10 @@ for (const el of document.querySelectorAll('#d-mods [data-mod]')) {
   el.addEventListener('change', () => { MODS[k] = el.type === 'checkbox' ? el.checked : +el.value || 1; save('rock-mods', MODS); });
 }
 // Comfort options from the Settings tab
-const OPT = {lyrics: true, backdrop: true, low: false, cb: false, note: 'puck', ...load('rock-opt', {})};
-const modText = m => (m ? [m.mirror && 'Mirror lanes', m.sudden && 'Sudden death', m.hidden && 'Hidden notes', m.speed > 1 && `${Math.round(m.speed * 100)}% speed`].filter(Boolean).map(x => ' · ' + x).join('') : '');
+const OPT = {lyrics: true, backdrop: true, low: false, cb: false, note: 'puck', win: 'normal', ...load('rock-opt', {})};
+const applyWindow = () => { for (const k in WIN) WIN[k] = WIN_BASE[k] * (WIN_K[OPT.win] || 1); };
+applyWindow();
+const modText = m => (m ? [m.mirror && 'Mirror lanes', m.sudden && 'Sudden death', m.hidden && 'Hidden notes', m.speed > 1 && `${Math.round(m.speed * 100)}% speed`, m.win === 'strict' && 'Strict timing', m.win === 'relaxed' && 'Relaxed timing'].filter(Boolean).map(x => ' · ' + x).join('') : '');
 
 // Sound and light, set from the song menu or the pause card: volume, the band behind your part, and bloom
 const MIX = {vol: 100, beat: 100, bloom: 50, ...load('rock-mix', {})};
@@ -597,13 +603,18 @@ const ghRead = (repo, key) => (path, kind) => fetch(`https://api.github.com/repo
 }).then(r => { if (!r.ok) throw new Error(r.status === 401 ? 'The key was refused (check it, or create a new one).' : r.status === 404 ? 'Repository or file not found (check the name, and that the key can read that repository).' : 'GitHub answered ' + r.status); return kind === 'text' ? r.text() : kind === 'blob' ? r.blob() : r.arrayBuffer(); });
 async function ghConnect(repo, key, quiet) {
   const msg = t => { $('gh-msg').textContent = t; };
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !key) { msg('Type the repository (owner/name) and your key.'); return; }
+  // one repository or several ("owner/songs, owner/songs-2"): all are read with the same key, as one library
+  const repos = repo.split(/[\s,]+/).filter(Boolean);
+  if (!repos.length || !repos.every(r => /^[\w.-]+\/[\w.-]+$/.test(r)) || !key) { msg('Type the repository (owner/name) and your key.'); return; }
   msg('Loading your songs from GitHub…');
   try {
-    const n = await loadLibrary(ghRead(repo, key), 'github');
-    save('rock-gh', {repo, key});
+    let n = 0;
+    const bad = [];
+    for (const r of repos) { try { n += await loadLibrary(ghRead(r, key), 'github'); } catch (e) { bad.push(`${r}: ${e.message}`); } }
+    if (bad.length === repos.length) throw new Error(bad[0]);
+    save('rock-gh', {repo: repos.join(', '), key});
     $('gh-key').value = ''; $('gh-panel').dataset.on = '1';
-    msg(`Connected: ${n} songs from ${repo}. Pick one in the list; its audio streams when you play it.`);
+    msg(`Connected: ${n} songs from ${repos.join(', ')}. Pick one in the list; its audio streams when you play it.${bad.length ? ' Not loaded: ' + bad.join('; ') : ''}`);
   } catch (e) {
     msg(window.claude ? 'This claude.ai page can’t reach GitHub. Open the game from its GitHub Pages link instead.'
       : quiet ? 'Couldn’t load your GitHub songs right now: ' + e.message : e.message || 'Couldn’t reach GitHub.');
@@ -692,7 +703,7 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   const s = LIST[songIdx], ch = s.ch, secs = ch.sections || [];
   touchRecent(s.id);
   if (prac) { prac.from = prac.a ? secs[prac.a].t : 0; prac.to = secs[prac.b + 1]?.t ?? ch.duration; }
-  const mods = {mirror: MODS.mirror, hidden: MODS.hidden, sudden: MODS.sudden && !prac, speed: prac || (mode === 'online' && room) ? 1 : +MODS.speed || 1};
+  const mods = {win: OPT.win, mirror: MODS.mirror, hidden: MODS.hidden, sudden: MODS.sudden && !prac, speed: prac || (mode === 'online' && room) ? 1 : +MODS.speed || 1};
   const rate = prac ? prac.rate : mods.speed, at0 = prac ? Math.max(0, prac.from - 2.5) : 0;   // a short run-up before the part
   S.resume();
   const layouts = layoutsFor(mode), T0 = ac.currentTime + Math.max(.4, delay), owned = new Set(), sources = [];
@@ -737,11 +748,11 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   back.gain.value = norm;
   G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, coop: coopOn(), band: .6, endT: prac ? prac.to + .4 : ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '', prac, mods, sections: secs, lyrics: ch.lyrics,
        time: perf => (smoothNow(perf) - T0) * rate + at0 - (s.offset || 0)};
-  if (prac?.runs) notice(ps[0], `Last run: ${prac.last}% · best ${prac.top}%`);
+  if (prac?.runs) notice(ps[0], prac.up ? (prac.rate >= 1 ? 'Full speed!' : `Faster: ${Math.round(prac.rate * 100)}%`) : `Last run: ${prac.last}% · best ${prac.top}%`);
   hudSections();
   $('g-title').textContent = G.auto ? `${s.title} · Watching` : prac ? `${s.title} · Practice at ${Math.round(rate * 100)}%` : mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
-  $('g-pause').hidden = true; $('g-board').hidden = !(mode === 'online' && room);
+  $('g-pause').hidden = true; $('g-board').hidden = !(mode === 'online' && room) || !!G.spec;   // a spectator's big panels carry the scores
   view('g-play');
   resize();
   presence({st: 'play', score: 0, combo: 0, pct: 0, run: runId, song: s.id});
@@ -991,6 +1002,8 @@ function renderSongs() {
   const sortBy = showBy === 'recent' ? 'default' : sortNow();
   // Band A–Z: each band gets one header (its album art, name, song count) with its songs under it
   const grouped = sortBy === 'band', bandOf = s => s.band.trim().toLowerCase(), groups = new Map();
+  const mastery = new Map();                                 // band -> [songs, 5-starred], over the whole library whatever the filters show
+  if (grouped) for (const s of LIST) { const m = mastery.get(bandOf(s)) || [0, 0]; m[0]++; if ((progOf(s.id)?.stars || 0) >= 5) m[1]++; mastery.set(bandOf(s), m); }
   if (grouped) for (const i of order) {
     const g = groups.get(bandOf(LIST[i])) || {n: 0, art: null};
     g.n++; g.art ||= LIST[i].art; groups.set(bandOf(LIST[i]), g);
@@ -1004,7 +1017,8 @@ function renderSongs() {
       const g = groups.get(band), h = document.createElement('li'), nm = document.createElement('b'), n = document.createElement('span');
       h.className = 'band';
       h.append(cover({...s, art: g.art}));
-      nm.textContent = s.band; nm.setAttribute('data-raw', ''); n.textContent = `${g.n} song${g.n > 1 ? 's' : ''}`;
+      nm.textContent = s.band; nm.setAttribute('data-raw', ''); const m = mastery.get(band);
+      n.textContent = `${g.n} song${g.n > 1 ? 's' : ''}${m[1] ? (m[1] === m[0] && m[0] >= 3 ? ' · 👑 mastered' : ` · ${m[1]} of ${m[0]} with 5 stars`) : ''}`;
       h.append(nm, n); list.append(h);
     } else if (sortBy === 'title') {                           // A, B, C… headers by song title
       const k = (s.title.trim()[0] || '#').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -1106,6 +1120,10 @@ function detail() {
     return `<button role="radio" data-d="${d}" aria-checked="${d === c.diff}"><b>${D.label}</b><span class="dots">${'●'.repeat(r)}${'○'.repeat(5 - r)}</span><span>${b ? starText(b.stars) + ' · ' + b.score.toLocaleString() : 'Not played'}</span></button>`;
   }).join('');
   histLine();
+  const fr = Object.entries(friends[s.id] || {}).sort((a, b) => b[1].score - a[1].score).slice(0, 3);
+  $('d-friends').hidden = !fr.length;
+  $('d-friends').replaceChildren(...(fr.length ? [Object.assign(document.createElement('span'), {textContent: 'Friends’ best:'}),
+    ...fr.map(([n, f]) => { const b = document.createElement('b'); b.setAttribute('data-raw', ''); b.textContent = `${n} ${f.score.toLocaleString()} ${'★'.repeat(f.stars)}`; return b; })] : []));
   $('d-inst').innerHTML = instOptions(c.inst);
   $('d-part').innerHTML = s.ch ? chPartOptions(c, s) : partOptions(c);
   $('d-part').disabled = !s.ch && inst.drums;
@@ -1199,6 +1217,7 @@ $('d-remove').addEventListener('click', () => {
   songIdx = 0; renderSongs(); detail(); loadWatch();
 });
 $('games-btn').addEventListener('click', () => {
+  if (!load('rock-tutor', false) && !Object.keys(best).length && !invited) setTimeout(tutorOpen, 300);   // a new player's first visit
   S.pause(true); S.resume();
   cfg[0].inst = S.inst.id;
   $('game').hidden = false;
@@ -1377,7 +1396,7 @@ function play(delay = .4, runId = null) {
   if (!has('drums')) tracks.push({ev: a.drums, i: 0, fn: (e, when) => S.pad(e.p, e.v, when, back)});
   if (!has('lead')) tracks.push({ev: a.lead, i: 0, fn: (e, when) => { for (const m of e.n) S.note(gtr, m, .6, when, e.d * spb, amp.input); }});
 
-  G = {a, spb, T0, players: ps, back, backBase: .55, tracks, runId, coop: coopOn(), band: .6, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', mods: {mirror: MODS.mirror, hidden: MODS.hidden, sudden: MODS.sudden, speed: 1}, time: perf => smoothNow(perf) - T0};
+  G = {a, spb, T0, players: ps, back, backBase: .55, tracks, runId, coop: coopOn(), band: .6, endT: (a.beats + COUNT) * spb + 2.5, paused: false, lastT: 0, lastPresence: 0, hudKey: '', mods: {win: OPT.win, mirror: MODS.mirror, hidden: MODS.hidden, sudden: MODS.sudden, speed: 1}, time: perf => smoothNow(perf) - T0};
   G.timer = setInterval(schedule, 25);
   hudSections();
   schedule();
@@ -1385,7 +1404,7 @@ function play(delay = .4, runId = null) {
   $('g-title').textContent = G.auto ? `${s.title} · Watching` : mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = `${s.title} — ${s.band}`;
   $('g-pause').hidden = true;
-  $('g-board').hidden = !(mode === 'online' && room);
+  $('g-board').hidden = !(mode === 'online' && room) || !!G.spec;   // a spectator's big panels carry the scores
   view('g-play');
   resize();
   presence({st: 'play', score: 0, combo: 0, pct: 0, run: runId, song: s.id});
@@ -1577,6 +1596,106 @@ $('ctl-reset').addEventListener('click', () => {
   for (const k of ['solo', 'p1', 'p2', 'pad']) BINDS[k] = d[k];
   BINDS.pause = d.pause; save('rock-binds', BINDS); capture = null; renderControls(); detail();
 });
+// ---------- First-time tutorial: five short lessons on a plain strip of lanes, no song needed ----------
+// [what to do, kind, lanes of the note, tail in seconds, how many to get]
+const TUTOR = [
+  ['These keys are your five lanes. Press each one.', 'keys'],
+  ['Notes fall towards the line. Press the key when a note reaches it. Hit 3.', 'notes', [1], 0, 3],
+  ['A long note has a tail: keep the key down until the tail ends. Hold 2.', 'notes', [2], .9, 2],
+  ['Notes side by side are a chord: press both keys together. Hit 3.', 'notes', [1, 3], 0, 3],
+  ['White notes fill the Boost meter. When it is full, press the Boost key for double points.', 'boost']
+];
+const TU = {fall: 1.2, every: 1.9, win: .2};                 // seconds a note falls, between notes, and either side of the line
+let tutor = null;
+function tutorOpen() {
+  if (tutor) return;
+  $('tutor').hidden = false;
+  tutor = {i: -1, down: new Set(), timer: setInterval(tutorDraw, 16)};
+  tutorStep();
+}
+function tutorClose() {
+  if (!tutor) return;
+  clearInterval(tutor.timer); clearTimeout(tutor.next);
+  tutor = null; $('tutor').hidden = true; save('rock-tutor', true);
+}
+function tutorStep() {
+  tutor.i++;
+  if (tutor.i >= TUTOR.length) { tutorClose(); return; }
+  Object.assign(tutor, {got: 0, seen: new Set(), t0: performance.now() / 1000, judged: -1, held: null, ok: false});
+  $('tu-text').textContent = TUTOR[tutor.i][0];
+  $('tu-count').textContent = `Lesson ${tutor.i + 1} of ${TUTOR.length}`;
+}
+const tutorWin = () => { if (tutor.ok) return; tutor.ok = true; $('tu-count').textContent = 'Nice!'; tutor.next = setTimeout(tutorStep, 700); };
+// the note of the current cycle arrives at the line at this moment
+const tutorDue = n => tutor.t0 + n * TU.every + TU.fall;
+function tutorKey(lane, on, boost) {
+  if (!tutor) return;
+  if (!boost) { if (on) tutor.down.add(lane); else tutor.down.delete(lane); }   // key caps follow the keys even between lessons
+  if (tutor.ok) return;
+  const [, kind, lanes, tail, need] = TUTOR[tutor.i], now = performance.now() / 1000;
+  if (boost) { if (kind === 'boost' && on) tutorWin(); return; }
+  if (kind === 'keys') { if (on) tutor.seen.add(lane); if (tutor.seen.size === 5) tutorWin(); return; }
+  if (kind !== 'notes') return;
+  if (!on) { if (tutor.held && lanes.includes(lane) && now < tutor.held - .12) { tutor.held = null; $('tu-count').textContent = 'Keep the key down until the tail ends.'; } return; }
+  const n = Math.round((now - tutor.t0 - TU.fall) / TU.every);
+  if (n < 0 || n === tutor.judged || Math.abs(now - tutorDue(n)) > TU.win || !lanes.every(l => tutor.down.has(l))) return;
+  tutor.judged = n;
+  if (tail) tutor.held = tutorDue(n) + tail;
+  else { tutor.got++; $('tu-count').textContent = `${tutor.got} of ${need}`; if (tutor.got >= need) tutorWin(); }
+}
+function tutorDraw() {
+  const c = $('tu-canvas'), x = c.getContext('2d'), w = c.width, h = c.height, lw = w / 5, yLine = h - 62, now = performance.now() / 1000;
+  const [, kind, lanes, tail, need] = TUTOR[tutor.i];
+  if (tutor.held && now >= tutor.held) { tutor.held = null; tutor.got++; $('tu-count').textContent = `${tutor.got} of ${need}`; if (tutor.got >= need) tutorWin(); }
+  x.clearRect(0, 0, w, h);
+  for (let l = 0; l < 5; l++) {                              // lanes, the line, and a key cap under each lane
+    const on = tutor.down.has(l), cx = l * lw + lw / 2;
+    x.fillStyle = hexA(COLORS[l], on ? .28 : .08); x.fillRect(l * lw + 3, 0, lw - 6, yLine);
+    x.fillStyle = on ? COLORS[l] : '#1d181b'; x.strokeStyle = COLORS[l]; x.lineWidth = 2;
+    x.beginPath(); x.roundRect(cx - 24, yLine + 14, 48, 34, 8); x.fill(); x.stroke();
+    x.fillStyle = on ? '#141014' : '#efe9e1'; x.font = '700 15px Figtree, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(keyName(BINDS.solo.lanes[l]), cx, yLine + 32);
+    if (kind === 'keys' && tutor.seen.has(l)) { x.fillStyle = COLORS[l]; x.fillText('✓', cx, yLine - 20); }
+  }
+  x.strokeStyle = '#efe9e1'; x.lineWidth = 3; x.beginPath(); x.moveTo(0, yLine); x.lineTo(w, yLine); x.stroke();
+  const yAt = due => yLine - (due - now) / TU.fall * (yLine - 10);
+  if (kind === 'notes') {
+    const n0 = Math.floor((now - tutor.t0 - TU.fall) / TU.every);
+    for (let n = Math.max(0, n0); n <= n0 + 1; n++) {
+      const due = tutorDue(n), holding = tutor.judged === n && tutor.held, hit = tutor.judged === n && !tutor.held;
+      if (hit && !tail) continue;
+      for (const l of lanes) {
+        const cx = l * lw + lw / 2, y = holding ? yLine : yAt(due);
+        if (tail) {                                          // the tail, shrinking into the line while it is held
+          const y1 = yAt(due + tail), y0 = Math.min(yLine, y);
+          if (y1 < y0) { x.fillStyle = hexA(COLORS[l], holding ? .9 : .5); x.fillRect(cx - 7, Math.max(0, y1), 14, y0 - Math.max(0, y1)); }
+        }
+        if (y < -20 || y > yLine + 6 || (hit && tail)) continue;
+        x.fillStyle = COLORS[l]; x.strokeStyle = '#ffffffd9'; x.lineWidth = 2;
+        x.beginPath(); x.roundRect(cx - lw * .36, y - 11, lw * .72, 22, 11); x.fill(); x.stroke();
+      }
+    }
+  } else if (kind === 'boost') {                             // white notes, a full meter, and the key to press
+    const pulse = REDUCED ? 1 : .6 + .4 * Math.sin(now * 5);
+    for (let k = 0; k < 4; k++) { const y = ((now * 60 + k * 55) % (yLine - 20)) + 5; x.fillStyle = '#f4ecd2'; x.beginPath(); x.roundRect((k + .5) * lw + lw * .14, y - 10, lw * .72, 20, 10); x.fill(); }
+    x.fillStyle = `rgba(86,214,201,${pulse})`; x.font = '800 22px Figtree, sans-serif'; x.textAlign = 'center';
+    x.fillStyle = 'rgba(12,9,12,.85)'; x.beginPath(); x.roundRect(w / 2 - 110, yLine / 2 - 24, 220, 48, 12); x.fill();
+    x.fillStyle = `rgba(86,214,201,${pulse})`; x.fillText(`${tx('Press')} ${keyName(BINDS.solo.boost)}`, w / 2, yLine / 2);
+  }
+}
+$('tu-skip').addEventListener('click', tutorClose);
+$('d-tutor').addEventListener('click', tutorOpen);
+$('tu-canvas').addEventListener('pointerdown', e => { const r = e.target.getBoundingClientRect(), l = Math.floor((e.clientX - r.left) / r.width * 5); tutor && (tutor.touch = l); tutorKey(l, true); if (tutor && TUTOR[tutor.i]?.[1] === 'boost') tutorKey(0, true, true); });
+$('tu-canvas').addEventListener('pointerup', () => { if (tutor && tutor.touch != null) tutorKey(tutor.touch, false); });
+for (const type of ['keydown', 'keyup']) addEventListener(type, e => {   // registered before the game's own keys
+  if (!tutor) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'Escape') { if (type === 'keydown') tutorClose(); return; }
+  const l = BINDS.solo.lanes.indexOf(e.code);
+  if (l >= 0) tutorKey(l, type === 'keydown'); else if (e.code === BINDS.solo.boost) tutorKey(0, type === 'keydown', true);
+}, true);
+
 // ---------- Timing calibration: tap along to a click; the middle tap says how late the sound reaches the player ----------
 let calRun = null;
 const calMsg = t => { $('cal-msg').textContent = t; };
@@ -1816,6 +1935,7 @@ for (const el of document.querySelectorAll('[data-opt]')) {  // the Settings tab
   el.addEventListener('change', () => {
     OPT[k] = el.type === 'checkbox' ? el.checked : el.value; save('rock-opt', OPT);
     if (k === 'cb') applyColours();
+    if (k === 'win') applyWindow();
     if (k === 'backdrop' && OPT.backdrop) backdrop(LIST[songIdx]);
   });
 }
@@ -1908,8 +2028,8 @@ function frame() {
   if (G.players.every(p => p.failed)) { finish(); return; }
   draw(t);
   topHud(t);
-  if (mode === 'online' && room && room.live && now - (G.lastLive || 0) > 60) { G.lastLive = now; room.live(livePacket(t)); }
-  if (mode === 'online' && room && now - G.lastPresence > 300) {
+  if (mode === 'online' && room && room.live && !G.spec && now - (G.lastLive || 0) > 60) { G.lastLive = now; room.live(livePacket(t)); }
+  if (mode === 'online' && room && !G.spec && now - G.lastPresence > 300) {
     G.lastPresence = now;
     const p = G.players[0];
     presence({score: Math.floor(p.stats.score), combo: p.stats.combo, pct: pctOf(p), crowd: +p.crowd.toFixed(3), st: p.failed ? 'failed' : 'play', lv: room.live ? undefined : livePacket(t)});
@@ -1930,7 +2050,7 @@ function draw(t) {
     G.players.forEach(p => highway(p, t, 0, W, e));
   } else {
     stage(t, e, G.players.some(p => p.surgeOn));
-    G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
+    if (!G.spec) G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
     drawGhosts(t, e);
     introCard(t);
   }
@@ -2056,7 +2176,7 @@ function stage(t, e, boost) {
   if (dim > .02) { g2.fillStyle = `rgba(5,4,5,${.35 * dim})`; g2.fillRect(0, 0, W, H); }
   if (img.complete && img.naturalWidth) {                    // phone lights twinkle across the crowd, more with your streak
     g2.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < (own || OPT.low ? 0 : 70); i++) {
+    for (let i = 0; i < (own || OPT.low || rankOf(career.xp) < 4 ? 0 : 70); i++) {   // phone lights only where there is a big crowd
       const x = ((i * 137.5) % 100) / 100 * W, y = H * (.5 + ((i * 61.7) % 18) / 100);
       const a = .15 + .5 * Math.max(0, Math.sin(t * (2 + i % 5) + i)) * (.3 + hype);
       g2.fillStyle = `rgba(255,248,225,${a})`; g2.beginPath(); g2.arc(x, y, 1.6 + (i % 3) * .6, 0, Math.PI * 2); g2.fill();
@@ -2225,6 +2345,13 @@ function highway(p, t, vx, vw, e) {
   const baseMult = Math.min(4, 1 + Math.floor(p.stats.combo / 10)), rail = p.surgeOn ? '#56d6c9' : MULT_COL[baseMult - 1];
   g2.save();
   if (p.shake > .02) { g2.translate((Math.random() - .5) * 3 * p.shake, (Math.random() - .5) * 2 * p.shake); p.shake *= .88; }
+  // Boost: the highway leans in with a small punch as it starts, and eases back when it ends
+  const cdt = Math.min(.05, (now - (p.camT || now)) / 1000);
+  p.camT = now;
+  if (p.surgeOn && !p.camOn) p.camKick = 1;
+  p.camOn = p.surgeOn; p.camKick = (p.camKick || 0) * Math.exp(-cdt * 6);
+  p.cam = (p.cam || 0) + ((p.surgeOn ? 1 : 0) - (p.cam || 0)) * Math.min(1, cdt * 5);
+  if (!REDUCED && (p.cam > .003 || p.camKick > .01)) { const k = 1 + .035 * p.cam + .05 * p.camKick; g2.translate(cx, yHit); g2.scale(k, k); g2.translate(-cx, -yHit); }
 
   // surface, lane tints and moving fret lines
   const quad = (e0, e1, za, zb) => { g2.beginPath(); g2.moveTo(E(e0, za), Y(za)); g2.lineTo(E(e1, za), Y(za)); g2.lineTo(E(e1, zb), Y(zb)); g2.lineTo(E(e0, zb), Y(zb)); g2.closePath(); };
@@ -2509,12 +2636,14 @@ function makeGhost(lv, key) {
 }
 function drawGhosts(t, e) {
   if (mode !== 'online' || !room) return;
-  const list = roomPeers.filter(p => !p.isMe && p.presence.run === G.runId && ['play', 'failed'].includes(p.presence.st)).slice(0, 3);
+  const spec = !!G.spec, list = roomPeers.filter(p => !p.isMe && p.presence.run === G.runId && ['play', 'failed'].includes(p.presence.st)).slice(0, spec ? 4 : 3);
   if (!list.length) return;
   G.ghosts ||= new Map();
-  const tg = t - GHOST_LAG, wbMain = G.players[0].geo?.wb || W * .5, head = 18, top = 46;
+  const tg = t - GHOST_LAG, wbMain = G.players[0].geo?.wb || W * .5, head = spec ? 28 : 18, top = 46, gap = spec ? 14 : 8;
   // sized to stay clear of your own highway, which is narrow up there
-  const pw = Math.max(72, Math.min(H * .13, (W / 2 - wbMain * .27 - 24) / list.length - 8)), ph = pw * 1.3, sc = ph / H;   // small on purpose: a glance, not a second screen
+  // a spectator gets everyone large, side by side; a player gets small panels clear of their own highway
+  const pw = spec ? Math.min((W - 32) / list.length - gap, (H - top - head - 20) / 1.3) : Math.max(72, Math.min(H * .13, (W / 2 - wbMain * .27 - 24) / list.length - 8));
+  const ph = pw * 1.3, sc = ph / H, x0 = spec ? (W - list.length * (pw + gap) + gap) / 2 : 16;   // small on purpose: a glance, not a second screen
   list.forEach((peer, k) => {
     let gh = G.ghosts.get(peer.id);
     for (const lv of room.liveOf ? room.liveOf(peer.id) : [peer.presence.lv]) {
@@ -2547,11 +2676,11 @@ function drawGhosts(t, e) {
       }
       g.holding = r !== r.toLowerCase(); g.dropped = r === 'd';
     }
-    const x = 16 + k * (pw + 8), score = Number(peer.presence.score) || 0;
+    const x = x0 + k * (pw + gap), score = Number(peer.presence.score) || 0;
     g2.save();
     g2.fillStyle = 'rgba(12,9,12,.8)'; g2.beginPath(); g2.roundRect(x, top, pw, ph + head, 8); g2.fill();
     g2.strokeStyle = 'rgba(216,180,108,.35)'; g2.lineWidth = 1.5; g2.stroke();
-    g2.font = '600 10px Figtree, sans-serif'; g2.textBaseline = 'middle';
+    g2.font = `600 ${spec ? 15 : 10}px Figtree, sans-serif`; g2.textBaseline = 'middle';
     g2.textAlign = 'right'; g2.fillStyle = '#ffd166'; g2.fillText(score.toLocaleString(), x + pw - 6, top + head / 2 + 1);
     g2.textAlign = 'left'; g2.fillStyle = '#efe9e1'; g2.fillText(peerName(peer), x + 6, top + head / 2 + 1, Math.max(10, pw - 18 - g2.measureText(score.toLocaleString()).width));
     g2.beginPath(); g2.roundRect(x + 1, top + head, pw - 2, ph - 1, [0, 0, 7, 7]); g2.clip();
@@ -2747,7 +2876,7 @@ function topHud(t) {
 // A song's named sections: a tick on the progress bar where each one starts (the whole song only)
 function hudSections() {
   $('h-sec').textContent = ''; $('h-lyr').hidden = true;
-  if (G) { G.auto = autoNext; autoNext = false; }
+  if (G) { G.auto = autoNext; G.spec = specNext; autoNext = specNext = false; stageFor(); }
   if (G) G.pal = G.video ? null : LIST[songIdx].pal;         // the stage lights take the cover's colours
   $('h-marks').innerHTML = G?.sections && !G.prac ? G.sections.slice(1).map(s => `<i style="left:${(s.t / G.endT * 100).toFixed(2)}%"></i>`).join('') : '';
 }
@@ -2756,13 +2885,15 @@ function pracAgain() {
   const prac = G.prac;
   prac.last = pctOf(G.players[0]); prac.runs = (prac.runs || 0) + 1; prac.top = Math.max(prac.top || 0, prac.last);
   if (prac.last === 100 && G.players[0].gems.length >= 10) unlock('prac100');
+  prac.up = prac.trainer && prac.last >= 95 && prac.rate < 1;   // speed trainer: a clean run earns 5% more speed
+  if (prac.up) prac.rate = Math.min(1, Math.round((prac.rate + .05) * 100) / 100);
   playCH(.6, null, prac);
 }
 function startPractice(a, b) {
   const s = LIST[songIdx];
   if (!s.ch?.buffers || !s.ch.sections) return;
   mode = 'solo';
-  playCH(1.2, null, {a: Math.min(a, b), b: Math.max(a, b), rate: +$('pr-rate').value || 1});
+  playCH(1.2, null, {a: Math.min(a, b), b: Math.max(a, b), rate: +$('pr-rate').value || 1, trainer: $('pr-trainer').checked});
 }
 // where the player's hits land on average: a steady lean one way usually means the sound arrives late or early
 function timingLine(st) {
@@ -2793,7 +2924,37 @@ career.xp ??= career.notes + career.songs * 100;             // careers from bef
 const rankName = () => RANKS[rankOf(career.xp)][1];
 const renderRank = () => { $('g-rank').textContent = `${rankName()} · ${Math.floor(career.xp).toLocaleString()} XP`; };
 renderRank();
+// The stage follows the player's rank: garage, bar, club, theatre, festival, arena, stadium
+const VENUES = ['venue-garage', 'venue-bar', 'venue-club', 'venue-theatre', 'crowd-night', 'arena', 'venue-stadium'];
+function stageFor() { const src = `assets/${VENUES[rankOf(career.xp)]}.webp`; if (!STAGE_IMG.src.endsWith(src)) STAGE_IMG.src = src; }
+stageFor();
 $('g-rank').addEventListener('click', () => $('d-career').click());
+// Stats: what the Career window's charts are drawn from. days: 60 at most; plays: song id -> [times, title]
+const stats = {days: {}, plays: {}, genres: {}, ...load('rock-stats', {})};
+// One bar chart as plain elements: tall bars for a run of days, wide bars for a ranking. Names go in as text only.
+function barChart(title, rows, tall) {
+  const box = document.createElement('figure'), cap = document.createElement('figcaption'), body = document.createElement('div'), max = Math.max(1, ...rows.map(r => r[1]));
+  cap.textContent = title; body.className = tall ? 'bars tall' : 'bars';
+  body.setAttribute('role', 'img'); body.setAttribute('aria-label', `${title}: ${rows.map(r => `${r[0]} ${r[2]}`).join(', ')}`);
+  for (const [label, value, shown] of rows) {
+    const row = document.createElement('div'), name = document.createElement('span'), bar = document.createElement('i'), num = document.createElement('b');
+    name.textContent = label; name.setAttribute('data-raw', ''); num.textContent = shown; row.title = `${label}: ${shown}`;
+    bar.style.setProperty('--v', `${Math.max(value ? 3 : 0, value / max * 100)}%`);
+    row.append(name, bar, num); body.append(row);
+  }
+  box.append(cap, body);
+  return box;
+}
+function renderStats() {
+  const last = Array.from({length: 14}, (_, i) => dayKey(i - 13)), d = k => stats.days[k] || {hit: 0, all: 0, songs: 0}, short = k => `${+k.slice(8)}/${+k.slice(5, 7)}`;
+  const top = Object.values(stats.plays).sort((a, b) => b[0] - a[0]).slice(0, 5), gen = Object.entries(stats.genres).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  if (!Object.keys(stats.days).length) { $('ca-charts').replaceChildren(Object.assign(document.createElement('p'), {className: 'g-help', textContent: 'Finish a song and your charts start here.'})); return; }
+  $('ca-charts').replaceChildren(
+    barChart('Notes hit per day, last 14 days', last.map(k => [short(k), d(k).hit, d(k).hit.toLocaleString()]), true),
+    barChart('Notes hit out of notes played, per day', last.map(k => [short(k), d(k).all ? d(k).hit / d(k).all * 100 : 0, d(k).all ? Math.round(d(k).hit / d(k).all * 100) + '%' : '–']), true),
+    barChart('Most played songs', top.map(p => [p[1], p[0], String(p[0])])),
+    barChart('Notes hit by genre', gen.map(([g, n]) => [tx(g), n, n.toLocaleString()])));
+}
 const unlock = id => { if (!ach[id]) { ach[id] = Date.now(); save('rock-ach', ach); } };   // for achievements earned outside a song's results
 // The last 10 runs of each song, part and level: [when, score, % hit, stars]
 const hist = load('rock-hist', {});
@@ -2889,6 +3050,7 @@ const ACH = [
   ['long', 'Marathon', 'Finish a song longer than 7 minutes', (c, r) => r.done && r.len >= 420],
   ['sharp', 'Metronome', 'Finish with 90% of your hits Perfect (100 notes or more)', (c, r) => r.done && r.sharp],
   ['band', 'Bandmates', 'Finish a co-op song with someone', (c, r) => r.done && r.coop],
+  ['master', 'Superfan', 'Earn 5 stars on every song of a band (3 songs or more)', (c, r) => r.master],
   ['onwin', 'Battle of the bands', 'Win an online versus song', () => false],
   ['on10', 'Touring band', 'Finish 10 songs online', c => c.online >= 10, c => [c.online, 10]],
   ['set3', 'Short set', 'Finish a setlist of 3 songs or more', (c, r) => r.set >= 3],
@@ -2927,7 +3089,18 @@ function careerUpdate(r, extra = {}) {
   extra.rankUp = rankOf(career.xp) > was;
   save('rock-career', career);
   renderRank();
-  const run = {mods: G.mods || {}, low: !!r.p.low, set: extra.set || 0, daily: extra.daily || 0, plays: extra.plays || 0, done, fc, stars: r.stars, max: st.max, diff: DIFFS.indexOf(r.p.D), len: G.video ? 0 : G.endT, boosts: st.surges, solo: solos > 0,
+  const here = G.video ? null : LIST[songIdx], sameBand = here ? LIST.filter(x => x.band.trim().toLowerCase() === here.band.trim().toLowerCase()) : [];
+  // what was played today, and of what: the Stats charts are drawn from this
+  const day = stats.days[dayKey()] ||= {hit: 0, all: 0, songs: 0};
+  day.hit += hits; day.all += r.p.gems.filter(g => g.hit).length; day.songs++;
+  for (const k of Object.keys(stats.days).sort().slice(0, -60)) delete stats.days[k];
+  if (here) {
+    const p = stats.plays[here.id] ||= [0, here.title.slice(0, 60)];
+    p[0]++;
+    if (here.genre) stats.genres[here.genre] = (stats.genres[here.genre] || 0) + hits;
+  }
+  save('rock-stats', stats);
+  const run = {master: sameBand.length >= 3 && sameBand.every(x => (progOf(x.id)?.stars || 0) >= 5), mods: G.mods || {}, low: !!r.p.low, set: extra.set || 0, daily: extra.daily || 0, plays: extra.plays || 0, done, fc, stars: r.stars, max: st.max, diff: DIFFS.indexOf(r.p.D), len: G.video ? 0 : G.endT, boosts: st.surges, solo: solos > 0,
                sharp: hits >= 100 && st.perfect / hits >= .9, coop: !!G.coop && (G.players.length > 1 || (mode === 'online' && room && roomPeers.length > 1))};
   const fresh = ACH.filter(([id, , , test]) => !ach[id] && test(career, run));
   for (const [id] of fresh) ach[id] = Date.now();
@@ -2940,6 +3113,7 @@ function renderCareer() {
     ['Best streak', career.streak], ['5-star songs', fiveCount()], ['Perfect solos', career.solos], ['Achievements', `${got} of ${ACH.length}`],
     [rankOf(career.xp) + 1 < RANKS.length ? `${(RANKS[rankOf(career.xp) + 1][0] - Math.floor(career.xp)).toLocaleString()} XP to ${RANKS[rankOf(career.xp) + 1][1]}` : 'Top rank', rankName()]]
     .map(([k, v]) => `<li><b>${v}</b>${k}</li>`).join('');
+  renderStats();
   $('ca-ach').innerHTML = ACH.map(([id, name, how, , prog]) => {
     const [now, goal] = prog ? prog(career) : [0, 0];
     return `<li class="${ach[id] ? 'got' : ''}"><b>${name}</b><span>${how}</span>${ach[id] ? `<em>Unlocked ${new Date(ach[id]).toLocaleDateString()}</em>`
@@ -3000,7 +3174,7 @@ function finish() {
       ${solo ? '' : `<h4>Player ${r.p.k + 1}</h4><p class="r-sub">${r.p.inst.title} · ${r.p.D.label}</p>`}
       <div class="r-grade g-${grade(r)}">${grade(r)}</div>
       <p class="r-stars">${[...starText(r.p.failed ? 0 : r.stars)].map((c, i) => `<span style="animation-delay:${.25 + i * .18}s">${c}</span>`).join('')}</p>
-      <p class="r-score">${r.score.toLocaleString()}${r.isBest ? ' · new best' : ''}</p>
+      <p class="r-score"><span class="n" data-n="${r.score}">${REDUCED ? r.score.toLocaleString() : '0'}</span>${r.isBest ? '<span> · </span><span>new best</span>' : ''}</p>
       <div class="r-bar" title="Perfect, great, good, missed">${[['perfect', r.st.perfect], ['great', r.st.great], ['good', r.st.good], ['miss', r.st.miss]].map(([k, v]) => `<i class="${k}" style="flex:${v}"></i>`).join('')}</div>
       <ul>${[['Notes hit', r.pct + '%'], ['Best streak', r.st.max], ['Perfect', r.st.perfect], ['Great', r.st.great], ['Good', r.st.good], ['Missed', r.st.miss], ['Extra presses', r.st.over], ['Boosts', r.st.surges]]
         .map(([k, v]) => `<li><b>${v}</b>${k}</li>`).join('')}</ul>${timingLine(r.st)}${sectionRows(r.p)}</div>`).join('');
@@ -3012,6 +3186,14 @@ function finish() {
   $('r-board').hidden = !(mode === 'online' && room);
   stopRun();
   view('g-result');
+  if (!REDUCED) {                                            // the score rolls up from zero, half a second after the grade lands
+    const t0 = performance.now(), tick = () => {
+      const k = Math.min(1, (performance.now() - t0 - 500) / 1100), e = k <= 0 ? 0 : 1 - (1 - k) ** 3;
+      for (const el of document.querySelectorAll('.r-score .n')) el.textContent = Math.round(+el.dataset.n * e).toLocaleString();
+      if (k < 1 && !$('g-result').hidden) setTimeout(tick, 30);
+    };
+    tick();
+  }
   if (rows.some(r => r.stars >= 4 || (r.pct === 100 && r.st.over === 0 && !r.p.failed))) confetti();
 }
 
@@ -3312,7 +3494,8 @@ const gathered = pc => new Promise(done => {          // send the offer once its
 // shortcut: if the PeerJS server drops us mid-game, players already connected keep playing but nobody new can join.
 function p2pJoin(name) {
   const base = 'rockstage-' + name.replace(/[^a-z0-9-]/g, '') + '-', peers = new Map();
-  let mine = {}, onChange = () => {}, ws = null, me = '', beat = null;
+  let mine = {}, onChange = () => {}, ws = null, me = '', beat = null, left = false, myK = 0, reopening = false;
+  const retries = new Map();                                 // seat -> how many times we have called it back
   // the server only relays messages shaped like the PeerJS client's own
   const sig = (type, dst, sdp) => ws && ws.readyState === 1 && ws.send(JSON.stringify({type, dst,
     payload: {sdp, type: 'data', connectionId: 'dc_rock', label: 'rock', serialization: 'json', reliable: true, browser: 'chrome'}}));
@@ -3325,13 +3508,32 @@ function p2pJoin(name) {
     if (!p) return;
     peers.delete(id); p.pc.close();
     if (p.open) changed();
+    // a player who vanished without a goodbye may only have blinked: the lower seat calls back, a few times
+    const n = retries.get(id) || 0;
+    if (!left && !p.gone && (p.open || n) && me && me < id && n < 4) {
+      retries.set(id, n + 1);
+      setTimeout(() => { if (!left && !peers.has(id)) call(id).catch(() => drop(id)); }, 2000 * (n + 1));
+    } else retries.delete(id);
+  };
+  // the handshake server dropped us: take the same seat again (it frees after a few seconds), then call whoever is missing
+  const reopen = () => {
+    if (reopening || left) return;
+    reopening = true;
+    setTimeout(async () => {
+      reopening = false;
+      if (left) return;
+      try {
+        if (!(await seat(myK))) { reopen(); return; }
+        for (let j = 1; j <= ROOM_MAX; j++) if (j !== myK && !peers.has(base + j)) call(base + j).catch(() => drop(base + j));
+      } catch { reopen(); }
+    }, 4000);
   };
   const link = id => {
     const pc = new RTCPeerConnection({iceServers: ICE}), dc = pc.createDataChannel('rock', {negotiated: true, id: 0});
     const p = {pc, dc, open: false, rtt: Infinity};
     peers.set(id, p);
     const ping = () => send(p, {ping: Date.now()});
-    dc.onopen = () => { p.open = true; send(p, {p: mine}); ping(); setTimeout(ping, 1500); setTimeout(ping, 4000); changed(); };
+    dc.onopen = () => { p.open = true; retries.delete(id); send(p, {p: mine}); ping(); setTimeout(ping, 1500); setTimeout(ping, 4000); changed(); };
     dc.onclose = () => { if (peers.get(id) === p) drop(id); };
     dc.onmessage = e => {
       let m;
@@ -3343,7 +3545,7 @@ function p2pJoin(name) {
       else if (typeof m.pong === 'number' && typeof m.t === 'number') {
         const now = Date.now(), rtt = now - m.pong;
         if (rtt < p.rtt) { p.rtt = rtt; p.offset = m.t + rtt / 2 - now; }   // the fastest round trip gives the best estimate
-      } else if (m.bye) drop(id);
+      } else if (m.bye) { p.gone = true; drop(id); }
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' && peers.get(id) === p) { drop(id); onlineStatus('A player couldn’t connect directly (their network blocks it).'); }
@@ -3384,7 +3586,7 @@ function p2pJoin(name) {
       else if (m.type === 'ID-TAKEN') { s.close(); resolve(false); }
       else if (ws === s) signal(m).catch(() => drop(m.src));
     };
-    s.onerror = s.onclose = () => { if (!opened) reject(new Error('signal server unreachable')); };
+    s.onerror = s.onclose = () => { if (!opened) reject(new Error('signal server unreachable')); else if (ws === s) reopen(); };
   });
   const room = {
     name,
@@ -3398,6 +3600,7 @@ function p2pJoin(name) {
     live(data) { for (const p of peers.values()) send(p, {l: data}); },
     liveOf(id) { const p = peers.get(id), l = p?.live || []; if (p) p.live = []; return l; },   // the packets that came since the last read
     leave() {
+      left = true;
       for (const p of peers.values()) { send(p, {bye: 1}); p.pc.close(); }
       peers.clear(); clearInterval(beat); ws?.close();
       return Promise.resolve();
@@ -3407,6 +3610,7 @@ function p2pJoin(name) {
     let k = 1;
     while (k <= ROOM_MAX && !(await seat(k))) k++;
     if (k > ROOM_MAX) throw new Error('full');
+    myK = k;
     beat = setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({type: 'HEARTBEAT'})), 20000);
     for (let j = 1; j <= ROOM_MAX; j++) if (j !== k && !peers.has(base + j)) call(base + j).catch(() => drop(base + j));
     return room;
@@ -3421,7 +3625,7 @@ const coopOn = () => teamMode === 'coop' && (mode === 'duo' || (mode === 'online
 function setTeam(v) { teamMode = v === 'coop' ? 'coop' : 'vs'; $('d-team').value = teamMode; save('rock-team', teamMode); }
 setTeam(teamMode);
 $('d-team').addEventListener('change', e => setTeam(e.target.value));
-const bandPeers = () => (mode === 'online' && room && G ? roomPeers.filter(p => !p.isMe && p.presence.run === G.runId) : []);
+const bandPeers = () => (mode === 'online' && room && G ? roomPeers.filter(p => !p.isMe && p.presence.run === G.runId && p.presence.st !== 'watch') : []);
 const bandScore = () => G.players.reduce((a, p) => a + p.stats.score, 0) + bandPeers().reduce((a, p) => a + (Number(p.presence.score) || 0), 0);
 function bandCrowd() {
   const v = [...G.players.map(p => p.crowd), ...bandPeers().map(p => (typeof p.presence.crowd === 'number' ? p.presence.crowd : .6))];
@@ -3441,14 +3645,51 @@ function onlineStatus(text) {
     : 'This browser can’t play online. Use 2 players here instead.');
   $('o-join').textContent = room ? 'Leave room' : 'Join room';
   $('o-join').disabled = !roomApi;
-  $('o-tools').hidden = !room;
+  $('o-tools').hidden = !room; $('o-say').hidden = !room;
 }
 function connectRoom() { onlineStatus(); }
+// Lobby chat: each player's latest line rides their presence; a new stamp means a new line
+const chat = [], said = new Map();
+function chatAdd(name, text) {
+  chat.push([name, text]);
+  if (chat.length > 30) chat.shift();
+  $('o-chat').replaceChildren(...chat.map(([n, t]) => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = n + ': '; li.append(b, t); return li; }));   // other players' words: text only
+  $('o-chat').scrollTop = 1e6;
+}
+$('o-say').addEventListener('keydown', e => {
+  const t = e.target.value.trim().slice(0, 120);
+  if (e.code !== 'Enter' || !t || !room) return;
+  e.target.value = '';
+  presence({say: {n: Date.now(), t}});
+  chatAdd(nick, t);
+});
+// Friends' bests: when a room song ends, each partner's result is kept with that song (this browser only)
+const friends = load('rock-friends', {});
+let lastRunSong = null, specNext = false;
+function friendSave(song, name, pr) {
+  const score = Math.floor(Number(pr.score)) || 0;
+  if (!song || score <= 0 || ['__proto__', 'constructor', 'prototype'].includes(name)) return;
+  const f = friends[song] ||= {};
+  if (f[name] && f[name].score >= score) return;
+  f[name] = {score, stars: Math.max(0, Math.min(5, Math.floor(Number(pr.stars)) || 0)), diff: typeof pr.diff === 'string' ? pr.diff.slice(0, 12) : ''};
+  const names = Object.keys(f);
+  if (names.length > 8) delete f[names.sort((a, b) => f[a].score - f[b].score)[0]];
+  save('rock-friends', friends);
+}
+function onRoom() {                                          // runs whenever anyone's presence changes
+  for (const p of roomPeers) {
+    if (p.isMe) continue;
+    const s = p.presence.say;
+    if (s && typeof s.t === 'string' && typeof s.n === 'number' && said.get(p.id) !== s.n) { said.set(p.id, s.n); chatAdd(peerName(p), s.t.slice(0, 120)); }
+    if (p.presence.st === 'done' && p.presence.run === lastStart && lastRunSong) friendSave(lastRunSong, peerName(p), p.presence);
+  }
+}
 let ready = false;                                           // "I'm ready" in the lobby; a song starting clears it
 const showReady = () => { $('o-ready').textContent = ready ? '✓ Ready (click to undo)' : 'I’m ready'; $('o-ready').setAttribute('aria-pressed', ready); };
 function presence(patch) {
   if (!room) return;
   if (patch.st === 'play' && ready) { ready = false; showReady(); }
+  if (patch.st === 'play' && G?.spec) patch = {...patch, st: 'watch', run: null};   // a spectator is in the room but not in the song
   room.presence({nick: nick.slice(0, 24), rdy: ready, rank: rankName(), ...patch}).catch(() => {});
 }
 $('o-ready').addEventListener('click', () => { ready = !ready; showReady(); presence({}); });
@@ -3467,7 +3708,7 @@ $('o-join').addEventListener('click', async () => {
   onlineStatus('Joining…');
   try {
     room = await roomApi.join('rock-' + code);
-    room.onPeers(ch => { roomPeers = ch.peers; renderPeers(); checkStart(); if (G) renderBoard(); else if (!$('g-result').hidden && !$('r-board').hidden) renderBoard($('r-board')); }, () => { room = null; onlineStatus('The room closed. Join again.'); });
+    room.onPeers(ch => { roomPeers = ch.peers; onRoom(); renderPeers(); checkStart(); if (G) renderBoard(); else if (!$('g-result').hidden && !$('r-board').hidden) renderBoard($('r-board')); }, () => { room = null; onlineStatus('The room closed. Join again.'); });
     presence({st: 'lobby', inst: S.byId(cfg[0].inst).title, diff: DIFFS[cfg[0].diff].label});
     onlineStatus(); detail();
   } catch (e) {
@@ -3481,12 +3722,12 @@ function renderPeers() {
   ul.innerHTML = '';
   for (const p of roomPeers) {
     const li = document.createElement('li'), pr = p.presence;
-    li.textContent = `${peerName(p)}${p.isMe ? ' (you)' : ''} · ${pr.st === 'play' ? 'playing' : pr.st === 'done' ? 'finished' : 'in the lobby'}${pr.rdy === true && pr.st !== 'play' ? ' · ready ✓' : ''}${typeof pr.inst === 'string' ? ' · ' + pr.inst.slice(0, 24) : ''}${RANKS.some(r => r[1] === pr.rank) ? ' · ' + pr.rank : ''}`;
+    li.textContent = `${peerName(p)}${p.isMe ? ' (you)' : ''} · ${pr.st === 'play' ? 'playing' : pr.st === 'watch' ? 'watching' : pr.st === 'done' ? 'finished' : 'in the lobby'}${pr.rdy === true && pr.st !== 'play' ? ' · ready ✓' : ''}${typeof pr.inst === 'string' ? ' · ' + pr.inst.slice(0, 24) : ''}${RANKS.some(r => r[1] === pr.rank) ? ' · ' + pr.rank : ''}`;
     ul.append(li);
   }
 }
 function renderBoard(el = $('g-board')) {
-  const rows = roomPeers.filter(p => G ? p.presence.run === G.runId : p.presence.run === lastStart)
+  const rows = roomPeers.filter(p => p.presence.st !== 'watch' && !(p.isMe && G?.spec) && (G ? p.presence.run === G.runId : p.presence.run === lastStart))
     .map(p => ({name: peerName(p), me: p.isMe, score: Number(p.presence.score) || 0, pct: Number(p.presence.pct) || 0, st: p.presence.st, stars: Math.max(0, Math.min(5, Number(p.presence.stars) || 0)), max: Number(p.presence.max) || 0}))
     .sort((a, b) => b.score - a.score);
   el.innerHTML = '';
@@ -3557,6 +3798,8 @@ function checkStart() {
     if (song.ch ? !song.ch.buffers : !needed().every(S.isLoaded)) { onlineStatus('A song started, but it’s still loading here. Join the next one.'); return; }
     songIdx = idx;
     if (typeof s.coop === 'boolean') setTeam(s.coop ? 'coop' : 'vs');
+    lastRunSong = song.id;
+    if ($('o-watch').checked) autoNext = specNext = true;      // just watching: the game holds this seat's keys, unseen
     onlineStatus(`${peerName(p)} started ${song.title}${s.coop ? ' (co-op)' : ''}…`);
     play(Math.max(.4, wait / 1000), s.id);
     return;

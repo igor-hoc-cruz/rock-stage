@@ -181,6 +181,12 @@ input[type=checkbox]{accent-color:var(--gold);width:18px;height:18px}
 #r-board .ob span{color:var(--gold);letter-spacing:2px}
 #r-board .ob.win{border-color:var(--gold);box-shadow:0 0 30px -12px var(--gold)}
 #o-ready[aria-pressed=true]{color:var(--gold);border-color:var(--gold)}
+#o-chat{list-style:none;margin:0;padding:0;max-height:120px;overflow-y:auto;display:grid;gap:2px;font-size:14px;color:var(--ink)}
+#o-chat:empty{display:none}
+#o-chat b{color:var(--gold);font-weight:600}
+#o-say{font:14px Figtree,sans-serif;color:var(--ink);background:#1d181b;border:1px solid #4a4044;border-radius:10px;min-height:38px;padding:0 12px}
+#d-friends{display:flex;flex-wrap:wrap;gap:4px 12px}
+#d-friends b{color:var(--ink);font-weight:600}
 #g-board h4,#r-board h4{margin:0 0 4px;color:var(--ink);font-size:14px}
 #g-board .me,#r-board .me{color:var(--gold)}
 #g-pause{position:absolute;inset:0;display:grid;place-items:center;background:#000b}
@@ -228,6 +234,20 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #ctl[hidden]{display:none!important}
 #career{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
 #career h4{margin:16px 0 8px;color:var(--gold);font-size:14px}
+#ca-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:14px 24px}
+#ca-charts figure{margin:0;display:grid;gap:6px;align-content:start}
+#ca-charts figcaption{font-size:13px;color:var(--muted)}
+.bars{display:grid;gap:4px}
+.bars>div{display:grid;grid-template-columns:minmax(0,10em) minmax(0,1fr) auto;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.bars span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bars i{height:10px;border-radius:5px;background:linear-gradient(90deg,var(--gold) var(--v),#2a2427 var(--v))}
+.bars b{color:var(--ink);font-weight:600;min-width:3ch;text-align:right}
+.bars.tall{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);align-items:end;gap:3px;height:118px}
+.bars.tall>div{grid-template-columns:1fr;grid-template-rows:auto 1fr auto;height:100%;justify-items:center;gap:2px;font-size:10px}
+.bars.tall i{width:70%;height:100%;grid-row:2;border-radius:3px 3px 0 0;background:linear-gradient(0deg,var(--gold) var(--v),#2a2427 var(--v))}
+.bars.tall b{grid-row:1;font-size:9px;min-width:0;font-weight:400;color:var(--muted)}
+.bars.tall span{grid-row:3}
+#g-songs>li:not(.band):not(.letter){content-visibility:auto;contain-intrinsic-size:auto 62px}
 #daily{grid-template-columns:minmax(0,1fr) auto;align-items:center;margin:8px 0 0;border-color:#d8b46c55;font-size:14px}
 #daily button{min-height:36px;border-radius:999px;padding:0 14px}
 #d-hist{display:flex;align-items:center;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:13px}
@@ -251,6 +271,11 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #r-ach p{margin:0;display:grid;gap:2px;padding:8px 16px;border-radius:12px;border:1px solid var(--gold);background:#d8b46c1a;font-size:13px;color:var(--muted);animation:secin .5s cubic-bezier(.23,1,.32,1) backwards .6s}
 #r-ach b{color:var(--gold)}
 @media (prefers-reduced-motion:reduce){#r-ach p{animation:none}}
+#tutor{position:absolute;inset:0;z-index:31;display:grid;place-items:center;background:#000c;padding:16px}
+.tu-card{width:min(520px,100%);display:grid;gap:10px;text-align:center}
+#tu-text{margin:0;min-height:48px;font-size:17px;color:var(--ink)}
+#tu-canvas{width:100%;max-width:460px;height:auto;justify-self:center;border-radius:12px;background:#0c090c;touch-action:none}
+#tu-count{min-height:20px;color:var(--gold)}
 #cal{position:absolute;inset:0;z-index:30;display:grid;place-items:center;background:#000b;padding:16px}
 .cal-card{width:min(520px,100%);display:grid;gap:12px}
 .cal-card label{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px}
@@ -509,7 +534,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
         <div id="gh-panel" class="panel">
           <b>Your songs on GitHub</b>
           <div class="pair">
-            <label>Repository <input id="gh-repo" type="text" value="igor-hoc-cruz/rock-stage-songs" spellcheck="false"></label>
+            <label>Repository (several: put a comma between them) <input id="gh-repo" type="text" value="igor-hoc-cruz/rock-stage-songs" spellcheck="false"></label>
             <label>Read-only key <input id="gh-key" type="password" autocomplete="off" placeholder="paste once per browser"></label>
           </div>
           <div class="row" style="justify-content:flex-start"><button id="gh-connect" class="games">Load my songs</button><button id="gh-forget">Forget key</button></div>
@@ -583,6 +608,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <p class="who" id="p1-who">Player 1</p>
           <div id="d-diffs" role="radiogroup" aria-label="Difficulty"></div>
           <div id="d-hist"></div>
+          <p id="d-friends" class="g-help" hidden></p>
           <div class="pair" id="p1-pair">
             <label>Instrument <select id="d-inst"></select></label>
             <label>Part <select id="d-part"></select></label>
@@ -604,6 +630,9 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
             <div class="row chips" id="o-tools" hidden><button id="o-ready" aria-pressed="false">I’m ready</button><button id="o-invite">Copy invite link</button></div>
             <p id="o-status" class="g-help" role="status"></p>
             <ul id="o-peers"></ul>
+          <label class="nofail"><input id="o-watch" type="checkbox"> Just watch: the room’s songs play here with everyone’s highway, large</label>
+          <ul id="o-chat" data-raw aria-label="Room chat"></ul>
+          <input id="o-say" type="text" maxlength="120" placeholder="Say something to the room" aria-label="Say something to the room" hidden>
           </div>
           <label id="d-team-label" hidden>Play as <select id="d-team"><option value="vs">Versus: highest score wins</option><option value="coop">Co-op band: one score, one crowd meter</option></select></label>
           <div id="d-set" class="panel" hidden>
@@ -625,6 +654,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
               <label>To the end of <select id="pr-to"></select></label>
             </div>
             <label>Speed <select id="pr-rate"><option value="1">100%</option><option value="0.9">90%</option><option value="0.8">80%</option><option value="0.7">70%</option><option value="0.6">60%</option><option value="0.5">50%</option></select></label>
+            <label class="nofail"><input id="pr-trainer" type="checkbox"> Speed trainer: 5% faster after every run of 95% or more</label>
             <button id="pr-start">Practise this part</button>
             <p class="g-help">The part loops until you leave: <kbd>P</kbd> pauses. Slower speeds also lower the pitch. Practice never counts for scores.</p>
           </div>
@@ -642,6 +672,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
             <label><input type="checkbox" data-mod="sudden"> Sudden death: the first missed note ends the song</label>
             <label><input type="checkbox" data-mod="hidden"> Hidden notes: they fade out before the line</label>
             <label>Song speed <select data-mod="speed"><option value="1">Normal</option><option value="1.1">110%</option><option value="1.25">125% (higher pitch too)</option></select></label>
+            <label>Timing <select data-opt="win" aria-label="Timing strictness"><option value="relaxed">Relaxed: wider windows</option><option value="normal">Normal</option><option value="strict">Strict: narrower windows</option></select></label>
             <p class="g-help" id="d-mods-note"></p>
           </div>
           <label class="nofail"><input id="d-nofail" type="checkbox"> Can’t-lose mode: keep playing however many notes you miss</label>
@@ -658,6 +689,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <label class="nofail"><input type="checkbox" data-opt="cb"> Colour-blind mode: new colours and a shape on each note</label>
           <label id="d-lang-label">Language <select id="d-lang" aria-label="Language"><option value="en">English</option><option value="pt">Português</option></select></label>
           <button id="d-controls">Controls: keys and controller</button>
+          <button id="d-tutor">Show the tutorial</button>
           <button id="d-cal">Timing calibration: <span id="d-cal-now">0 ms</span></button>
           <button id="d-career">Career and achievements</button>
           <button id="d-remove" hidden>Remove this imported song</button>
@@ -681,12 +713,23 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
     <div class="ctl-card">
       <div class="ctl-head"><h3>Career</h3><button id="ca-close" class="games">Done</button></div>
       <ul id="ca-stats"></ul>
+      <h4>Your playing</h4>
+      <div id="ca-charts"></div>
       <h4>Achievements</h4>
       <ul id="ca-ach"></ul>
       <h4>Backup</h4>
       <div class="row chips"><button id="ca-save">Save a backup file</button><label class="filebtn">Load a backup<input id="ca-file" type="file" accept=".json,application/json"></label><button id="ca-apply" class="games" hidden>Replace this browser’s progress and reload</button></div>
       <p id="ca-msg" class="g-help" role="status">Scores, favorites, career and settings live in this browser only. A backup file moves them to another browser or PC. Your GitHub key is never in it.</p>
       <p class="g-help">Practice runs don’t count for scores or career.</p>
+    </div>
+  </div>
+
+  <div id="tutor" hidden role="dialog" aria-label="How to play">
+    <div class="ctl-card tu-card">
+      <div class="ctl-head"><h3>How to play</h3><button id="tu-skip">Skip</button></div>
+      <p id="tu-text" role="status"></p>
+      <canvas id="tu-canvas" width="460" height="270"></canvas>
+      <p id="tu-count" class="g-help" role="status"></p>
     </div>
   </div>
 
@@ -727,10 +770,10 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
   </div>
 </section>
 
-<script src="songs.js?v=20261218r"></script>
-<script src="views.js?v=20261218r"></script>
-<script src="app.js?v=20261218r"></script>
-<script src="i18n.js?v=20261218r"></script>
-<script src="game.js?v=20261218r"></script>
+<script src="songs.js?v=20261218v"></script>
+<script src="views.js?v=20261218v"></script>
+<script src="app.js?v=20261218v"></script>
+<script src="i18n.js?v=20261218v"></script>
+<script src="game.js?v=20261218v"></script>
 </body>
 </html>
