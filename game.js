@@ -11,6 +11,7 @@
     for up to 4 in a room with a code, with a live scoreboard (direct browser-to-
     browser connections; inside a shared Claude artifact, Claude's `room`).
     Versus or co-op (one band score, one shared crowd meter) for both.
+    Online, each room partner's play shows live on a small highway of their own, top left.
   - Solos (chart solo markers, built-in solo sections) show the % hit beside the highway.
   - Recorded songs keep their chart's named sections: shown as you play, scored one by one in the results,
     and loopable in Practice (any stretch, 50-100% speed).
@@ -617,6 +618,12 @@ function startPreview(s) {
   gain.connect(OUT_REC);
   pv = {song: s, gain, src: Object.values(ch.buffers).filter(b => b.duration > at + 1).map(b => { const x = ac.createBufferSource(); x.buffer = b; x.connect(gain); x.start(t, at, len); return x; })};
 }
+// A recorded song's notes for one part and level, fresh for a run (lanes folded to the level, doubles dropped)
+function chGems(ch, part, diff) {
+  const lanes = DIFFS[diff].lanes, seen = {};
+  return (ch.parts[part]?.[diff] || ch.parts[part]?.[3] || []).map(g => ({...g, lane: Math.min(lanes - 1, g.lane), hit: null, holding: false, dropped: false}))
+    .filter(g => { const k = g.lane + ':' + Math.round(g.t * 200); return seen[k] ? false : (seen[k] = 1); });
+}
 function playCH(delay = 1.5, runId = null, prac = null) {
   stopRun();
   const s = LIST[songIdx], ch = s.ch, secs = ch.sections || [];
@@ -631,9 +638,7 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   back.gain.value = 1;
   const ps = players().map((c, k) => {
     const part = chPartOf(c, s), D = DIFFS[c.diff];
-    const seen = {}, gems = (ch.parts[part]?.[c.diff] || ch.parts[part]?.[3] || []).map(g => ({...g, lane: Math.min(D.lanes - 1, g.lane), hit: null, holding: false, dropped: false}))
-      .filter(g => { const k = g.lane + ':' + Math.round(g.t * 200); return seen[k] ? false : (seen[k] = 1); })
-      .filter(g => !prac || (g.t >= prac.from - .001 && g.t < prac.to));
+    const gems = chGems(ch, part, c.diff).filter(g => !prac || (g.t >= prac.from - .001 && g.t < prac.to));
     linkChords(gems);
     const byLane = Array.from({length: D.lanes}, () => []);
     gems.forEach(g => byLane[Math.min(D.lanes - 1, g.lane)].push(g));
@@ -783,7 +788,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {state: () => ({preview: !!pv, prac: G && G.prac, t: G && songTime(performance.now()), endT: G && G.endT, cal: CAL, career, ach, recent, fav, sec: G && G.secShown}), cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), parse: files => chFromFiles(files), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, solos: p.solos, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, limit: LIMIT.reduction, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
+window.RockStage = {ghosts: () => G && G.ghosts && [...G.ghosts.values()].map(g => ({key: g.key, gems: g.gems.length, hit: g.gems.filter(x => x.hit && x.hit !== 'miss').length, miss: g.gems.filter(x => x.hit === 'miss').length, combo: g.stats.combo, pressed: g.pressed, queued: g.q.length})), state: () => ({preview: !!pv, prac: G && G.prac, t: G && songTime(performance.now()), endT: G && G.endT, cal: CAL, career, ach, recent, fav, sec: G && G.secShown}), cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), parse: files => chFromFiles(files), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, solos: p.solos, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, limit: LIMIT.reduction, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
@@ -1636,10 +1641,11 @@ function frame() {
   if (G.players.every(p => p.failed)) { finish(); return; }
   draw(t);
   topHud(t);
+  if (mode === 'online' && room && room.live && now - (G.lastLive || 0) > 60) { G.lastLive = now; room.live(livePacket(t)); }
   if (mode === 'online' && room && now - G.lastPresence > 300) {
     G.lastPresence = now;
     const p = G.players[0];
-    presence({score: Math.floor(p.stats.score), combo: p.stats.combo, pct: pctOf(p), crowd: +p.crowd.toFixed(3), st: p.failed ? 'failed' : 'play'});
+    presence({score: Math.floor(p.stats.score), combo: p.stats.combo, pct: pctOf(p), crowd: +p.crowd.toFixed(3), st: p.failed ? 'failed' : 'play', lv: room.live ? undefined : livePacket(t)});
     renderBoard();
   }
   if (t > G.endT || G.ended) { if (G.prac) pracAgain(); else finish(); }
@@ -1658,6 +1664,7 @@ function draw(t) {
   } else {
     stage(t, e, G.players.some(p => p.surgeOn));
     G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
+    drawGhosts(t, e);
   }
   bloom();
 }
@@ -1895,7 +1902,7 @@ function lightning(p, E, Y, Sz, L, now) {
 function highway(p, t, vx, vw, e) {
   const sk = SKINS[skin];
   const L = p.D.lanes, slow = Number($('d-speed')?.value) || 0, travel = p.D.travel / (1 - slow), yHit = H * .82, yTop = H * .07, F = 3;
-  const wb = Math.min(vw * .62, L * 150, H * 1.05), cx = vx + vw / 2, yv = (yTop * (1 + F) - yHit) / F;
+  const wb = Math.min(vw * (p.ghost ? .96 : .62), L * 150, H * 1.05), cx = vx + vw / 2, yv = (yTop * (1 + F) - yHit) / F;
   const Sz = z => 1 / (1 + F * z), Y = z => yv + (yHit - yv) * Sz(z);
   const X = (lane, z) => cx + (lane + .5 - L / 2) * (wb / L) * Sz(z);
   const E = (edge, z) => cx + (edge - L / 2) * (wb / L) * Sz(z);
@@ -2032,6 +2039,7 @@ function highway(p, t, vx, vw, e) {
     g2.beginPath(); g2.ellipse(x, y + down, rx * .9, rx * .45, 0, 0, Math.PI * 2); g2.fill(); g2.stroke();
     g2.strokeStyle = 'rgba(255,255,255,.3)'; g2.lineWidth = 1.5;
     g2.beginPath(); g2.ellipse(x, y + down - 1, rx * .62, rx * .28, 0, Math.PI * 1.1, Math.PI * 1.9); g2.stroke();
+    if (p.ghost) continue;                                   // a partner's view has no key caps
     const kl = p.layout.letters[l], kw = Math.max(26, g2.measureText(kl).width + 16), ky = y + rx * .5 + 26;
     g2.fillStyle = p.pressed[l] ? COLORS[l] : 'rgba(20,16,22,.85)'; g2.strokeStyle = hexA(COLORS[l], .6); g2.lineWidth = 1.5;
     g2.beginPath(); g2.roundRect(x - kw / 2, ky - 12, kw, 24, 7); g2.fill(); g2.stroke();
@@ -2139,7 +2147,88 @@ function highway(p, t, vx, vw, e) {
   }
   if (p.fx) p.fx = p.fx.filter(f => now - f.t0 < 1200);
   g2.restore();
-  playerHud(p, t, vx, vw, baseMult);
+  if (!p.ghost) playerHud(p, t, vx, vw, baseMult);
+}
+
+// ---------- Room partners, live: a small highway for each of them, top left ----------
+// Each player sends what a watcher needs about 15 times a second: the lanes held down, the streak, and how the
+// notes around the line were judged. The watcher builds the same chart and plays it back a quarter second
+// behind, so a result has arrived by the time its note reaches the line. (Inside a Claude artifact the room only
+// carries presence, so there it updates about 3 times a second.)
+const GHOST_LAG = .25;
+function livePacket(t) {
+  const p = G.players[0], gs = p.gems, a = Math.min(p.vis, gs.length);   // p.vis: the first note still on screen
+  let r = '';
+  for (let i = a; i < gs.length && gs[i].t <= t + .25 && r.length < 400; i++) {
+    const g = gs[i], c = !g.hit ? '-' : g.hit === 'miss' ? 'm' : g.dropped ? 'd' : g.hit === 'good' ? 'o' : g.hit[0];   // p g o: perfect, great, good
+    r += g.holding ? c.toUpperCase() : c;                      // capital: still held
+  }
+  return {s: G.liveSeq = (G.liveSeq || 0) + 1, run: G.runId, t: +t.toFixed(3), part: p.part, diff: DIFFS.indexOf(p.D), inst: p.c.inst, n: gs.length, a, r,
+          d: p.pressed.reduce((m, on, l) => m | (on ? 1 << l : 0), 0), c: p.stats.combo, b: p.surgeOn ? 1 : 0, f: p.failed ? 1 : 0};
+}
+// what arrives comes from another browser: check its shape before using it
+const okLive = lv => lv && typeof lv === 'object' && typeof lv.r === 'string' && lv.r.length <= 400 && Number.isInteger(lv.a) && lv.a >= 0 && lv.a < 1e5
+  && Number.isInteger(lv.diff) && !!DIFFS[lv.diff] && typeof lv.t === 'number' && typeof lv.part === 'string';
+function makeGhost(lv, key) {
+  const s = LIST[songIdx], inst = S.byId(lv.inst);
+  const gems = s.ch ? chGems(s.ch, lv.part, lv.diff) : inst && ['lead', 'bass', 'drums'].includes(lv.part) ? chart(songIdx, lv.diff, inst, lv.part).map(g => ({...g, hit: null, holding: false, dropped: false})) : [];
+  return {ghost: true, key, D: DIFFS[lv.diff], gems, vis: 0, ptr: 0, res: [], q: [], stats: {combo: 0}, flash: Array(5).fill(0), pressed: Array(5).fill(false), sparks: [], surgeOn: false, failed: false};
+}
+function drawGhosts(t, e) {
+  if (mode !== 'online' || !room) return;
+  const list = roomPeers.filter(p => !p.isMe && p.presence.run === G.runId && ['play', 'failed'].includes(p.presence.st)).slice(0, 3);
+  if (!list.length) return;
+  G.ghosts ||= new Map();
+  const tg = t - GHOST_LAG, wbMain = G.players[0].geo?.wb || W * .5, head = 22, top = 46;
+  // sized to stay clear of your own highway, which is narrow up there
+  const pw = Math.max(96, Math.min(H * .26, (W / 2 - wbMain * .27 - 24) / list.length - 8)), ph = pw * 1.3, sc = ph / H;
+  list.forEach((peer, k) => {
+    let gh = G.ghosts.get(peer.id);
+    for (const lv of room.liveOf ? room.liveOf(peer.id) : [peer.presence.lv]) {
+      if (!okLive(lv) || lv.run !== G.runId) continue;
+      const key = `${lv.part}|${lv.diff}|${lv.inst}`;
+      if (!gh || gh.key !== key) G.ghosts.set(peer.id, gh = makeGhost(lv, key));
+      gh.bad = gh.gems.length !== lv.n;                        // a different chart over there: nothing honest to show
+      if (gh.bad || lv.s === gh.seq) continue;
+      gh.seq = lv.s;                                           // a new packet: note results now, keys and streak when their moment comes
+      for (let i = 0; i < lv.r.length; i++) gh.res[lv.a + i] = lv.r[i];
+      gh.q.push([lv.t, lv.d | 0, lv.c | 0, !!lv.b, !!lv.f]);
+      if (gh.q.length > 80) gh.q.shift();
+    }
+    if (!gh || gh.bad || !gh.gems.length) return;
+    const gs = gh.gems;
+    while (gh.q.length && gh.q[0][0] <= tg) {
+      const [, d, c, b, f] = gh.q.shift();
+      gh.pressed = gh.pressed.map((_, l) => !!(d >> l & 1)); gh.stats.combo = c; gh.surgeOn = b; gh.failed = f;
+    }
+    while (gh.ptr < gs.length && gs[gh.ptr].t + (gs[gh.ptr].tail || 0) < tg - 1) gh.ptr++;
+    for (let i = gh.ptr; i < gs.length && gs[i].t <= tg + .05; i++) {
+      const g = gs[i], r = gh.res[i];
+      if (!r || r === '-') continue;                           // not judged over there yet
+      if (r === 'm') { if (!g.hit && tg > g.t + WIN.good) g.hit = 'miss'; continue; }
+      if (tg < g.t - .02) continue;                            // hit a touch early: shown as the note reaches the line
+      if (!g.hit) {
+        g.hit = {p: 'perfect', g: 'great', o: 'good'}[r.toLowerCase()] || 'good';
+        if (gh.geo) { gh.flash[g.lane] = 1; fx(gh, {kind: 'ring', lane: g.lane, grade: g.hit}); spark(gh, g.lane, g.hit === 'perfect'); }
+      }
+      g.holding = r !== r.toLowerCase(); g.dropped = r === 'd';
+    }
+    const x = 16 + k * (pw + 8), score = Number(peer.presence.score) || 0;
+    g2.save();
+    g2.fillStyle = 'rgba(12,9,12,.8)'; g2.beginPath(); g2.roundRect(x, top, pw, ph + head, 12); g2.fill();
+    g2.strokeStyle = 'rgba(216,180,108,.35)'; g2.lineWidth = 1.5; g2.stroke();
+    g2.font = '600 12px Figtree, sans-serif'; g2.textBaseline = 'middle';
+    g2.textAlign = 'right'; g2.fillStyle = '#ffd166'; g2.fillText(score.toLocaleString(), x + pw - 8, top + head / 2 + 1);
+    g2.textAlign = 'left'; g2.fillStyle = '#efe9e1'; g2.fillText(peerName(peer), x + 8, top + head / 2 + 1, pw - 24 - g2.measureText(score.toLocaleString()).width);
+    g2.beginPath(); g2.roundRect(x + 1, top + head, pw - 2, ph - 1, [0, 0, 11, 11]); g2.clip();
+    g2.translate(x, top + head); g2.scale(sc, sc);
+    highway(gh, tg, 0, pw / sc, e);
+    g2.restore();
+    if (gh.failed) {
+      g2.fillStyle = 'rgba(5,4,5,.65)'; g2.beginPath(); g2.roundRect(x, top + head, pw, ph, [0, 0, 12, 12]); g2.fill();
+      g2.fillStyle = '#e5484d'; g2.font = '800 16px Figtree, sans-serif'; g2.textAlign = 'center'; g2.textBaseline = 'middle'; g2.fillText('FAILED', x + pw / 2, top + head + ph / 2);
+    }
+  });
 }
 
 // Score, multiplier, streak and stars to the left of the highway; Boost and crowd meters to the right
@@ -2726,6 +2815,7 @@ function p2pJoin(name) {
       try { m = JSON.parse(e.data); } catch { return; }
       if (!m || typeof m !== 'object') return;
       if (m.p && typeof m.p === 'object') { p.presence = m.p; changed(); }
+      else if (m.l && typeof m.l === 'object') { (p.live ||= []).push(m.l); if (p.live.length > 60) p.live.shift(); }   // a partner's live play: every packet is kept until the next frame reads it, no redraw
       else if (typeof m.ping === 'number') send(p, {pong: m.ping, t: Date.now()});
       else if (typeof m.pong === 'number' && typeof m.t === 'number') {
         const now = Date.now(), rtt = now - m.pong;
@@ -2782,6 +2872,8 @@ function p2pJoin(name) {
       return Promise.resolve();
     },
     onPeers(cb) { onChange = cb; changed(); },
+    live(data) { for (const p of peers.values()) send(p, {l: data}); },
+    liveOf(id) { const p = peers.get(id), l = p?.live || []; if (p) p.live = []; return l; },   // the packets that came since the last read
     leave() {
       for (const p of peers.values()) { send(p, {bye: 1}); p.pc.close(); }
       peers.clear(); clearInterval(beat); ws?.close();
