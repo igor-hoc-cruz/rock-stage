@@ -15,6 +15,9 @@
     a ready mark, reactions (keys 1-4) and a results card for every player.
   - Setlists (songs back to back, one total), challenges (mirror, sudden death, hidden notes, faster song),
     a daily song, score history per song, and a backup file for everything kept in the browser.
+  - Lyrics from the chart shown as they are sung, a whammy on held notes, a watch mode where the game plays itself,
+    a 3-2-1 count when a pause ends, the song's own backdrop and an intro card, note skins, a share picture.
+  - Player level, low-effects and colour-blind modes; the song panel in four tabs; Portuguese through i18n.js.
   - Solos (chart solo markers, built-in solo sections) show the % hit beside the highway.
   - Recorded songs keep their chart's named sections: shown as you play, scored one by one in the results,
     and loopable in Practice (any stretch, 50-100% speed).
@@ -56,6 +59,8 @@ for (const el of document.querySelectorAll('#d-mods [data-mod]')) {
   if (el.type === 'checkbox') el.checked = !!MODS[k]; else el.value = String(MODS[k]);
   el.addEventListener('change', () => { MODS[k] = el.type === 'checkbox' ? el.checked : +el.value || 1; save('rock-mods', MODS); });
 }
+// Comfort options from the Settings tab
+const OPT = {lyrics: true, backdrop: true, low: false, cb: false, note: 'puck', ...load('rock-opt', {})};
 const modText = m => (m ? [m.mirror && 'Mirror lanes', m.sudden && 'Sudden death', m.hidden && 'Hidden notes', m.speed > 1 && `${Math.round(m.speed * 100)}% speed`].filter(Boolean).map(x => ' · ' + x).join('') : '');
 
 // Sound and light, set from the song menu or the pause card: volume, the band behind your part, and bloom
@@ -134,7 +139,7 @@ function parseMidi(buf) {
     const id = str(4), len = u32(), end = Math.min(d.byteLength, p + len);
     if (id !== 'MTrk') { p = end; continue; }
     let tick = 0, run = 0, name = '';
-    const notes = [], open = {};
+    const notes = [], open = {}, lyr = [];
     while (p < end) {
       tick += vlq();
       let st = d.getUint8(p);
@@ -144,6 +149,7 @@ function parseMidi(buf) {
         if (type === 0x58 && l >= 2) sigs.push({tick, n: Math.max(1, Math.round(d.getUint8(p) * 4 / 2 ** d.getUint8(p + 1)))});
         if (type === 0x51 && l === 3) tempos.push({tick, us: (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2)});
         if (type === 0x01 && l < 80) { const q = p; texts.push({tick, text: str(l)}); p = q; }
+        if ((type === 0x05 || type === 0x01) && l < 80) lyr.push({tick, text: new TextDecoder().decode(new Uint8Array(buf, p, l))});   // sung words, for PART VOCALS
         if (type === 0x03 && !name) { const q = p; name = str(l).replace(/[^\x20-\x7e -ɏ]/g, '').trim(); p = q; }
         p += l;
         continue;
@@ -158,7 +164,7 @@ function parseMidi(buf) {
       }
     }
     p = end;
-    if (notes.length) tracks.push({name: name || `Track ${tr + 1}`, notes});
+    if (notes.length) tracks.push({name: name || `Track ${tr + 1}`, notes, lyr});
   }
   tempos.sort((x, y) => x.tick - y.tick);
   const sec = tick => {
@@ -253,6 +259,26 @@ function beatGrid(toSec, perBeat, sigs, endSec) {
 }
 // Section markers ("section Verse 1", "[prc_chorus]") become the song's named parts, for practice and results
 const secMark = (text, t) => { const m = text.match(/^\[?(?:section|prc)[ _]([^"\]]+)/i), n = m && m[1].replace(/_/g, ' ').trim(); return n ? {t, name: n[0].toUpperCase() + n.slice(1)} : null; };
+// Sung syllables ("life-" joins "less"; "+" only holds a note) gathered into lines by the chart's phrase marks,
+// or by pauses when it has none. Each line keeps its syllables' times, so the words light up as they are sung.
+function lyricLines(syls, starts) {
+  syls = syls.filter(s => s.text.trim() && s.text.trim() !== '+').sort((a, b) => a.t - b.t);
+  starts.sort((a, b) => a - b);
+  const lines = [];
+  let line = null, key = null, pi = -1, lastT = -9, glue = false;
+  for (const s of syls) {
+    while (pi + 1 < starts.length && starts[pi + 1] <= s.t + .005) pi++;
+    const k = starts.length ? pi : line && s.t - lastT < 2 && line.parts.length < 10 ? key : (key ?? -1) + 1;
+    if (k !== key || !line) { line = {t0: s.t, t1: s.t, parts: []}; lines.push(line); key = k; glue = false; }
+    let txt = s.text.replace(/<[^>]*>/g, '').replace(/[#^$%]/g, '').replace(/[§_]/g, ' ').trim();
+    const dash = txt.endsWith('-');
+    if (dash) txt = txt.slice(0, -1);
+    line.parts.push({t: s.t, text: (line.parts.length && !glue ? ' ' : '') + txt.replace(/=/g, '-')});
+    glue = dash; line.t1 = lastT = s.t;
+  }
+  lines.forEach((l, i) => { l.t1 = Math.min(l.t1 + 2.5, lines[i + 1] ? lines[i + 1].t0 - .05 : Infinity); });
+  return lines;
+}
 // The chart's own sections, or 30-second slices when it names none
 function chSections(list, off, dur) {
   const out = (list || []).map(s => ({t: Math.max(0, s.t + off), name: s.name.slice(0, 40)})).filter(s => s.t < dur).sort((a, b) => a.t - b.t);
@@ -308,7 +334,9 @@ function chParseChart(text) {
   const sigs = (sec.SyncTrack || []).map(([t, v]) => { const f = v.split(/\s+/); return f[0] === 'TS' ? {tick: +t, n: Math.max(1, Math.round(+f[1] * 4 / 2 ** (+f[2] || 2)))} : null; })
     .filter(Boolean).sort((a, b) => a.tick - b.tick);
   const sections = (sec.Events || []).map(([t, v]) => secMark(v.replace(/^E\s+"/, ''), toSec(+t))).filter(Boolean);
-  return {name: meta.Name, artist: meta.Artist, offset: +meta.Offset || 0, parts, sp, solo, sections, beats: beatGrid(toSec, res, sigs, lastNote(parts) + 4)};
+  const ev = (sec.Events || []).map(([t, v]) => [toSec(+t), v.replace(/^E\s+"|"$/g, '')]);
+  const lyrics = lyricLines(ev.filter(([, v]) => v.startsWith('lyric ')).map(([t, v]) => ({t, text: v.slice(6)})), ev.filter(([, v]) => v === 'phrase_start').map(([t]) => t));
+  return {name: meta.Name, artist: meta.Artist, offset: +meta.Offset || 0, parts, sp, solo, sections, lyrics, beats: beatGrid(toSec, res, sigs, lastNote(parts) + 4)};
 }
 function chParseMid(buf) {
   const mid = parseMidi(buf), parts = {}, sp = {}, solo = {};
@@ -325,7 +353,9 @@ function chParseMid(buf) {
       }
     }
   }
-  return {parts, sp, solo, offset: 0, sections: mid.texts.map(x => secMark(x.text, mid.sec(x.tick))).filter(Boolean), beats: beatGrid(mid.sec, mid.div, mid.sigs, lastNote(parts) + 4)};
+  const voc = mid.tracks.find(tr => tr.name.toUpperCase().trim() === 'PART VOCALS');
+  const lyrics = voc ? lyricLines(voc.lyr.filter(x => !x.text.startsWith('[')).map(x => ({t: mid.sec(x.tick), text: x.text})), voc.notes.filter(n => n.m === 105 || n.m === 106).map(n => mid.sec(n.t0))) : [];
+  return {parts, sp, solo, offset: 0, lyrics, sections: mid.texts.map(x => secMark(x.text, mid.sec(x.tick))).filter(Boolean), beats: beatGrid(mid.sec, mid.div, mid.sigs, lastNote(parts) + 4)};
 }
 const parseIni = text => {
   const o = {};
@@ -393,6 +423,7 @@ async function chFromFiles(files) {
   const art = artF ? (artF.url || (artF instanceof Blob ? URL.createObjectURL(artF) : null)) : null;
   return {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
           imported: true, art, ch: {parts, audio, buffers: null, duration: end + 3, sections: chSections(data.sections, (data.offset || 0) + (+ini.delay || 0) / 1000, end + 3),
+          lyrics: (off => (data.lyrics || []).map(l => ({t0: l.t0 + off, t1: l.t1 + off, parts: l.parts.map(x => ({t: x.t + off, text: x.text}))})))((data.offset || 0) + (+ini.delay || 0) / 1000),
           beats: (data.beats || []).map(b => ({t: b.t + (data.offset || 0) + (+ini.delay || 0) / 1000, bar: b.bar}))}};
 }
 // A song listed from an index gets its chart the first time it is picked
@@ -526,7 +557,9 @@ async function loadLibrary(read, source) {
     // listed straight from the index; the chart itself loads when the song is picked
     const title = plain(song.name).slice(0, 80), artist = plain(song.artist).slice(0, 60);
     const s = {id: 'ch-' + hashStr(title + '|' + artist), title, band: artist || 'Clone Hero chart', bpm: '', key: '—', feel: 'clonehero',
-               imported: true, local: true, source, cat: song.cat, genre: genreOf(song.genre), year: +song.year || 0, diffs: song.diff, added: +song.added || 0, art: artF && artF.url ? artF.url : null,
+               imported: true, local: true, source, cat: song.cat, genre: genreOf(song.genre), year: +song.year || 0, diffs: song.diff, added: +song.added || 0,
+               album: plain(song.album).slice(0, 60), charter: plain(song.charter).slice(0, 40), genreRaw: plain(song.genre).slice(0, 40), previewAt: +song.preview / 1000 || 0,
+               bgF: files.find(f => /^background\.(jpg|jpeg|png)$/i.test(f.name)), art: artF && artF.url ? artF.url : null,
                ch: {parts: {}, audio: {}, buffers: null, duration: song.length ? song.length / 1000 + .5 : 240, pending: files}};
     if (LIST.some(x => x.id === s.id)) continue;
     LIST.unshift(s); added++;
@@ -641,7 +674,7 @@ function startPreview(s) {
   if (!pvOn || G || calRun || !s.ch?.buffers || $('game').hidden || $('g-menu').hidden || mode === 'video') return;
   S.resume();
   const ch = s.ch, sec = (ch.sections || []).find(x => /chorus/i.test(x.name)), len = 20;
-  const at = Math.max(0, Math.min(ch.duration - len - 2, sec ? sec.t : ch.duration * .35)), t = ac.currentTime + .05;
+  const at = Math.max(0, Math.min(ch.duration - len - 2, s.previewAt || (sec ? sec.t : ch.duration * .35))), t = ac.currentTime + .05;   // the charter's own preview point when the chart has one
   const vol = .45 * normFor(Object.values(ch.lvl || {}).reduce((a, b) => a + b, 0)), gain = ac.createGain();
   gain.gain.setValueAtTime(0, t); gain.gain.linearRampToValueAtTime(vol, t + 1.2);
   gain.gain.setValueAtTime(vol, t + len - 2); gain.gain.linearRampToValueAtTime(0, t + len);
@@ -663,7 +696,7 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   const rate = prac ? prac.rate : mods.speed, at0 = prac ? Math.max(0, prac.from - 2.5) : 0;   // a short run-up before the part
   S.resume();
   const layouts = layoutsFor(mode), T0 = ac.currentTime + Math.max(.4, delay), owned = new Set(), sources = [];
-  const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.playbackRate.value = rate; src.connect(dest); src.start(T0, at0); sources.push(src); };
+  const startBuf = (b, dest) => { const src = ac.createBufferSource(); src.buffer = b; src.playbackRate.value = rate; src.connect(dest); src.start(T0, at0); sources.push(src); return src; };
   const back = ac.createGain();
   back.connect(OUT_REC);
   back.gain.value = 1;
@@ -679,9 +712,9 @@ function playCH(delay = 1.5, runId = null, prac = null) {
     const bus = ac.createGain(), lvl = ac.createGain();   // bus: muted on a miss; lvl: this song's level match
     bus.connect(OUT_REC); lvl.connect(bus);
     const stems = (STEMS[part] || []).filter(n => ch.buffers[n] && !owned.has(n));
-    stems.forEach(n => { owned.add(n); startBuf(ch.buffers[n], lvl); });
+    const srcs = stems.map(n => { owned.add(n); return startBuf(ch.buffers[n], lvl); });   // this player's own tracks: muted on a miss, bent by the whammy
     return {
-      k, c, inst: {title: PART_LABEL[part]}, part, D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases, layout: layouts[k], bus, lvl, stemNames: stems, stem: [],
+      k, c, inst: {title: PART_LABEL[part]}, part, D, gems, byLane, ptr: byLane.map(() => 0), vis: 0, phrases, layout: layouts[k], bus, lvl, srcs, stemNames: stems, stem: [],
       base: gems.reduce((a, g) => a + 50 + g.tailBeats * 25, 0), holding: Array(5).fill(null), pressed: Array(5).fill(false), flash: Array(5).fill(0), sparks: [],
       stats: {score: 0, combo: 0, max: 0, perfect: 0, great: 0, good: 0, miss: 0, over: 0, surges: 0},
       crowd: .6, surge: 0, surgeOn: false, muted: false, failed: false, note: null, geo: null
@@ -702,11 +735,11 @@ function playCH(delay = 1.5, runId = null, prac = null) {
   const norm = normFor(total);
   for (const p of ps) p.lvl.gain.value = norm * p.trim;
   back.gain.value = norm;
-  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, coop: coopOn(), band: .6, endT: prac ? prac.to + .4 : ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '', prac, mods, sections: secs,
+  G = {ch: true, noBeats: true, beats: ch.beats, spb: .5, T0, players: ps, back, backBase: norm, tracks: [], sources, runId, coop: coopOn(), band: .6, endT: prac ? prac.to + .4 : ch.duration, paused: false, lastT: 0, lastPresence: 0, hudKey: '', prac, mods, sections: secs, lyrics: ch.lyrics,
        time: perf => (smoothNow(perf) - T0) * rate + at0 - (s.offset || 0)};
   if (prac?.runs) notice(ps[0], `Last run: ${prac.last}% · best ${prac.top}%`);
   hudSections();
-  $('g-title').textContent = prac ? `${s.title} · Practice at ${Math.round(rate * 100)}%` : mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
+  $('g-title').textContent = G.auto ? `${s.title} · Watching` : prac ? `${s.title} · Practice at ${Math.round(rate * 100)}%` : mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = s.band ? `${s.title} — ${s.band}` : s.title;
   $('g-pause').hidden = true; $('g-board').hidden = !(mode === 'online' && room);
   view('g-play');
@@ -820,7 +853,7 @@ function chart(i, d, inst, part) {
 }
 
 // read-only hook for checking charts from the console
-window.RockStage = {ghosts: () => G && G.ghosts && [...G.ghosts.values()].map(g => ({key: g.key, gems: g.gems.length, hit: g.gems.filter(x => x.hit && x.hit !== 'miss').length, miss: g.gems.filter(x => x.hit === 'miss').length, combo: g.stats.combo, pressed: g.pressed, queued: g.q.length})), state: () => ({preview: !!pv, prac: G && G.prac, t: G && songTime(performance.now()), endT: G && G.endT, cal: CAL, career, ach, recent, fav, sec: G && G.secShown}), cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), parse: files => chFromFiles(files), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, solos: p.solos, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, limit: LIMIT.reduction, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
+window.RockStage = {flags: () => G && {paused: G.paused, counting: !!G.counting, auto: !!G.auto, bent: !!G.players[0].bent, stems: G.players[0].srcs?.length || 0, detune: G.players[0].srcs?.[0]?.detune.value}, ghosts: () => G && G.ghosts && [...G.ghosts.values()].map(g => ({key: g.key, gems: g.gems.length, hit: g.gems.filter(x => x.hit && x.hit !== 'miss').length, miss: g.gems.filter(x => x.hit === 'miss').length, combo: g.stats.combo, pressed: g.pressed, queued: g.q.length})), state: () => ({preview: !!pv, prac: G && G.prac, t: G && songTime(performance.now()), endT: G && G.endT, cal: CAL, career, ach, recent, fav, sec: G && G.secShown}), cur: () => LIST[songIdx], chart: (i, d, id, part = 'lead') => chart(i, d, S.byId(id), part), songs: () => LIST.map(s => s.title), parse: files => chFromFiles(files), run: () => G && G.players.map(p => ({stats: p.stats, crowd: p.crowd, surge: p.surge, gems: p.gems, solos: p.solos, T0: G.T0})), pulse: () => G && {kick: G.kick, norm: G.backBase, lvl: G.players.map(p => [p.part, p.stemNames, p.trim, p.lvl?.gain.value]), beats: G.beats?.slice(8, 14), back: G.back?.gain.value, out: OUT.gain.value, limit: LIMIT.reduction, run: G.runId, startsAt: Date.now() + (G.T0 - ac.currentTime) * 1000}};
 
 const ratings = {};
 function rating(i, d, inst, part) {
@@ -920,6 +953,17 @@ function cover(s, big) {
   }
   return el;
 }
+// The song panel's tabs: Play, Practice, Challenges, Settings. The Play button stays below them all.
+let tab = 'play';
+function showTab(t) {
+  tab = t;
+  for (const b of $('d-tabs').children) b.setAttribute('aria-pressed', b.dataset.tab === tab);
+  for (const p of document.querySelectorAll('.tabp')) p.hidden = p.dataset.tab !== tab;
+}
+$('d-tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+// Language: English, or Portuguese through i18n.js, which translates the page as it is drawn; switching reloads
+$('d-lang').value = load('rock-lang', 'en');
+$('d-lang').addEventListener('change', e => { save('rock-lang', e.target.value); location.reload(); });
 // Search and sort only change what the list shows; LIST keeps its order (song numbers stay valid)
 const sortNow = () => sortBy;
 let query = '', sortBy = load('rock-sort2', 'band'), catBy = load('rock-cat', 'all'), yearBy = load('rock-year', 'all');   // Band A–Z, all songs, unless the player picks
@@ -960,7 +1004,7 @@ function renderSongs() {
       const g = groups.get(band), h = document.createElement('li'), nm = document.createElement('b'), n = document.createElement('span');
       h.className = 'band';
       h.append(cover({...s, art: g.art}));
-      nm.textContent = s.band; n.textContent = `${g.n} song${g.n > 1 ? 's' : ''}`;
+      nm.textContent = s.band; nm.setAttribute('data-raw', ''); n.textContent = `${g.n} song${g.n > 1 ? 's' : ''}`;
       h.append(nm, n); list.append(h);
     } else if (sortBy === 'title') {                           // A, B, C… headers by song title
       const k = (s.title.trim()[0] || '#').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -971,6 +1015,7 @@ function renderSongs() {
     b.className = grouped ? 'song in-band' : 'song'; b.dataset.i = i; b.setAttribute('aria-current', i === songIdx);
     const t = document.createElement('b'), sp = document.createElement('span'), em = document.createElement('em');
     t.textContent = s.title;                                   // imported titles come from files: text only
+    t.setAttribute('data-raw', '');                            // and never translated
     sp.textContent = grouped ? (s.ch ? fmt(songLen(i)) : `${fmt(songLen(i))} · ${s.bpm} bpm`) : `${s.band} · ${fmt(songLen(i))} · ${s.ch ? 'Clone Hero chart' : s.bpm + ' bpm'}`;
     // how hard: the charter's own rating for your part on recorded songs (0-6), the note density on the others
     const dv = s.ch ? (s.diffs ? s.diffs[rowPart] ?? s.diffs.guitar : null) : rating(i, cfg[0].diff, S.byId(cfg[0].inst), partOf(cfg[0]));
@@ -1026,6 +1071,8 @@ function stepSong(dir) {
 function detail() {
   const vm = mode === 'video';
   ['solo', 'duo', 'online', 'video'].forEach(m => $('m-' + m).setAttribute('aria-pressed', m === mode));
+  for (const b of $('d-tabs').children) b.hidden = (b.dataset.tab === 'practice' && (vm || mode === 'online')) || (b.dataset.tab === 'challenges' && vm);
+  if ($('d-tabs').querySelector(`[data-tab="${tab}"]`).hidden) showTab('play');
   $('d-fav').hidden = $('d-mods').hidden = vm;
   $('g-songs').hidden = vm; $('g-importbox').hidden = vm; $('v-list').hidden = !vm; $('v-panel').hidden = !vm;
   $('p1-pair').hidden = vm; $('p1-who').hidden = vm;
@@ -1033,7 +1080,8 @@ function detail() {
   const s = LIST[songIdx], c = cfg[0], inst = S.byId(c.inst);
   $('d-cover').replaceChildren(cover(s, true));
   $('g-menu').style.setProperty('--art', s.art ? `url("${s.art}")` : 'none');
-  palette(s);
+  palette(s); backdrop(s);
+  $('d-info').textContent = [s.album, s.year || '', s.genreRaw, s.charter && `chart by ${s.charter}`].filter(Boolean).join(' · ');
   $('g-menu').style.setProperty('--glow', s.pal ? s.pal[0] : 'transparent');
   $('d-title').textContent = s.title;
   $('d-band').textContent = s.band;
@@ -1045,7 +1093,7 @@ function detail() {
   $('ch-sync').hidden = !s.ch;
   if (s.ch) { $('ch-offset').value = s.offset || 0; $('ch-off').textContent = `${Math.round((s.offset || 0) * 1000)} ms`; }
   const secs = s.ch && !s.ch.pending && mode === 'solo' ? s.ch.sections : null;
-  $('d-prac').hidden = !secs;
+  $('d-prac').hidden = !secs; $('pr-none').hidden = !!secs;
   if (secs && $('d-prac').dataset.song !== s.id) {            // filled once per song, so a choice survives a redraw
     $('d-prac').dataset.song = s.id;
     for (const id of ['pr-from', 'pr-to']) $(id).replaceChildren(...secs.map((x, i) => new Option(`${fmt(x.t)} · ${x.name}`, i)));
@@ -1221,7 +1269,8 @@ $('set-play').addEventListener('click', () => {
 });
 $('r-songs').addEventListener('click', menu);
 $('p-resume').addEventListener('click', () => pause(false));
-$('p-restart').addEventListener('click', () => (G && G.video ? playVideo(G.record) : G && G.prac ? playCH(.6, null, G.prac) : play()));
+$('p-restart').addEventListener('click', () => (G && G.video ? playVideo(G.record) : G && G.auto ? watchSong() : G && G.prac ? playCH(.6, null, G.prac) : play()));
+$('d-watch').addEventListener('click', () => { if (!$('d-play').disabled) watchSong(); });
 $('r-players').addEventListener('click', e => { const b = e.target.closest('[data-sec]'); if (b) startPractice(+b.dataset.sec, +b.dataset.sec); });
 $('pr-start').addEventListener('click', () => startPractice(+$('pr-from').value, +$('pr-to').value));
 $('pr-from').addEventListener('change', e => { if (+$('pr-to').value < +e.target.value) $('pr-to').value = e.target.value; });
@@ -1333,7 +1382,7 @@ function play(delay = .4, runId = null) {
   hudSections();
   schedule();
   const s = LIST[songIdx];
-  $('g-title').textContent = mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
+  $('g-title').textContent = G.auto ? `${s.title} · Watching` : mode === 'duo' ? `${s.title} · 2 players` : `${s.title} · ${ps[0].D.label}`;
   $('h-song').textContent = `${s.title} — ${s.band}`;
   $('g-pause').hidden = true;
   $('g-board').hidden = !(mode === 'online' && room);
@@ -1359,7 +1408,9 @@ function schedule() {
 
 function stopRun() {
   clockOff = null;
+  $('g-count').hidden = true;
   if (!G) return;
+  clearTimeout(G.cd);
   clearInterval(G.timer);
   if (G.video) {
     if (G.record) saveRecording();
@@ -1659,8 +1710,13 @@ addEventListener('keydown', e => {
   }
   if (!G) return;
   if (e.code === BINDS.pause || e.code === 'Escape') { e.preventDefault(); pause(!G.paused); return; }
+  if (G.auto) return;                                          // watching: the game holds the keys
   const hit = findKey(e.code);
-  if (!hit) { if (mode === 'online' && room && /^Digit[1-4]$/.test(e.code) && !e.repeat) sendEmote(+e.code[5] - 1); return; }   // 1-4: a reaction for the room
+  if (!hit) {
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') G.players[0].whammy = true;
+    if (mode === 'online' && room && /^Digit[1-4]$/.test(e.code) && !e.repeat) sendEmote(+e.code[5] - 1);
+    return;
+  }   // 1-4: a reaction for the room
   e.preventDefault();
   if (e.repeat) return;
   if (hit.l === 'surge') activateSurge(hit.p); else press(hit.p, hit.l, stampOf(e));
@@ -1668,20 +1724,40 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => {
   const hit = findKey(e.code);
   if (hit && hit.l !== 'surge') lift(hit.p, hit.l, stampOf(e));
+  if (G && (e.code === 'ShiftLeft' || e.code === 'ShiftRight')) G.players[0].whammy = false;
 }, true);
 addEventListener('blur', () => { if (G && !G.paused && !(mode === 'online' && room)) pause(true); });
 
+// Resuming counts 3-2-1 first, so the first notes aren't lost (not online: there the song never stopped for the others)
 function pause(on) {
   if (!G) return;
+  clearTimeout(G.cd); $('g-count').hidden = true;
+  if (G.counting) { G.counting = false; $('g-pause').hidden = false; return; }   // paused again during the count
+  if (!on && G.paused && !(mode === 'online' && room)) {
+    $('g-pause').hidden = true; $('g-count').hidden = false; G.counting = true;
+    let n = 3;
+    const run = G, tick = () => {
+      if (G !== run) return;
+      if (!n) { G.counting = false; $('g-count').hidden = true; unpause(); return; }
+      $('g-count').textContent = n--;
+      G.cd = setTimeout(tick, 650);
+    };
+    tick();
+    return;
+  }
   G.paused = on;
   $('g-pause').hidden = !on;
   if (on) G.players.forEach(p => p.holding.forEach((g, l) => { if (g) lift(p, l, performance.now()); }));
-  if (G.video) { if (on) G.yt?.pauseVideo?.(); else { G.yt?.playVideo?.(); requestAnimationFrame(frame); } return; }
-  if (on) ac.suspend(); else ac.resume().then(() => requestAnimationFrame(frame));
+  if (on) { if (G.video) G.yt?.pauseVideo?.(); else ac.suspend(); } else unpause();
+}
+function unpause() {
+  G.paused = false;
+  if (G.video) { G.yt?.playVideo?.(); requestAnimationFrame(frame); } else ac.resume().then(() => requestAnimationFrame(frame));
 }
 
 // ---------- The highways ----------
 const cv = $('g-canvas'), g2 = cv.getContext('2d');
+if (window.RockLang?.lang === 'pt') { const ft = g2.fillText.bind(g2); g2.fillText = (s, ...a) => ft(tx(String(s)), ...a); }   // canvas words too
 let W = 0, H = 0;
 const touches = new Map();
 function resize() {
@@ -1693,7 +1769,7 @@ function resize() {
 const cro = new ResizeObserver(() => { if (G) resize(); });
 cro.observe(cv);
 cv.addEventListener('pointerdown', e => {
-  if (!G) return;
+  if (!G || G.auto) return;
   e.preventDefault();
   const x = e.clientX - cv.getBoundingClientRect().left;
   for (const p of G.players) {
@@ -1713,10 +1789,40 @@ const LIGHT = ['#c9fff8', '#ffd0d6', '#fff0c2', '#dfe6ff', '#ffd9b3'];
 const DARK = ['#1d6e66', '#9a2c39', '#9a7419', '#3a4ea3', '#9a5210'];
 const MULT_COL = ['#d8b46c', '#8fa8ff', '#7bd389', '#ff9f43'];
 const JUDGE = {perfect: ['PERFECT', '#ffd166'], great: ['GREAT', '#efe9e1'], good: ['GOOD', '#8fa8ff']};
+// Colour-blind mode: a palette that stays apart for the common kinds of colour blindness, and a shape on every note
+const CB_COLORS = ['#56b4e9', '#e69f00', '#f0e442', '#cc79a7', '#ffffff'], BASE = [[...COLORS], [...LIGHT], [...DARK]];
+function applyColours() {
+  const mix = (h, to, k) => '#' + [1, 3, 5].map(i => Math.round(parseInt(h.slice(i, i + 2), 16) * (1 - k) + to * k).toString(16).padStart(2, '0')).join('');
+  for (let i = 0; i < 5; i++) {
+    COLORS[i] = OPT.cb ? CB_COLORS[i] : BASE[0][i];
+    LIGHT[i] = OPT.cb ? mix(CB_COLORS[i], 255, .6) : BASE[1][i];
+    DARK[i] = OPT.cb ? mix(CB_COLORS[i], 0, .55) : BASE[2][i];
+  }
+}
+applyColours();
+function cbMark(x, y, r, lane) {                             // circle, triangle, square, diamond, cross: one per lane
+  if (!OPT.cb) return;
+  g2.fillStyle = 'rgba(16,12,18,.9)'; g2.beginPath();
+  if (lane === 0) g2.arc(x, y, r * .7, 0, Math.PI * 2);
+  else if (lane === 1) { g2.moveTo(x, y - r); g2.lineTo(x + r, y + r * .8); g2.lineTo(x - r, y + r * .8); }
+  else if (lane === 2) g2.rect(x - r * .75, y - r * .75, r * 1.5, r * 1.5);
+  else if (lane === 3) { g2.moveTo(x, y - r); g2.lineTo(x + r, y); g2.lineTo(x, y + r); g2.lineTo(x - r, y); }
+  else { g2.rect(x - r, y - r * .3, r * 2, r * .6); g2.rect(x - r * .3, y - r, r * .6, r * 2); }
+  g2.fill();
+}
+for (const el of document.querySelectorAll('[data-opt]')) {  // the Settings tab's switches
+  const k = el.dataset.opt;
+  if (el.type === 'checkbox') el.checked = !!OPT[k]; else el.value = OPT[k];
+  el.addEventListener('change', () => {
+    OPT[k] = el.type === 'checkbox' ? el.checked : el.value; save('rock-opt', OPT);
+    if (k === 'cb') applyColours();
+    if (k === 'backdrop' && OPT.backdrop) backdrop(LIST[songIdx]);
+  });
+}
 const hexA = (h, a) => `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})`;
 function spark(p, lane, big) {
   if (!p.geo) return;
-  const x = p.geo.X(lane, 0), y = p.geo.Y(0), n = REDUCED ? 4 : big ? 13 : 8;
+  const x = p.geo.X(lane, 0), y = p.geo.Y(0), n = REDUCED || OPT.low ? 4 : big ? 13 : 8;
   for (let k = 0; k < n; k++) {
     const a = -Math.PI * (.1 + .8 * Math.random()), sp = 2 + Math.random() * (big ? 8 : 6);
     p.sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 1.2, life: 1, c: k % 3 ? COLORS[lane] : '#fff3c4', w: 1.5 + Math.random() * 2});
@@ -1735,17 +1841,37 @@ $('t-full').addEventListener('click', async () => {
 const fx = (p, o) => { (p.fx ||= []).push({...o, t0: performance.now()}); if (p.fx.length > 40) p.fx.shift(); };
 
 const FRAME_MS = 1000 / 120;   // a steady 120 frames per second
+// Watch mode: the game plays the part itself, right on time, and uses Boost when it is ready. Nothing is saved.
+let autoNext = false;
+function watchSong() { if (mode !== 'duo') mode = 'solo'; setRun = null; autoNext = true; play(); }
+function autoPlay(p, t, now) {
+  p.autoI ??= 0; p.autoUp ||= [];
+  // each press carries the moment its note was due, not this frame's, so a slow frame still plays in time
+  const rate = G.prac ? G.prac.rate : G.mods?.speed || 1, at = when => now - (t - when) * 1000 / rate;
+  while (p.autoI < p.gems.length && p.gems[p.autoI].t <= t) {
+    const g = p.gems[p.autoI++];
+    if (g.hit) continue;
+    press(p, g.lane, at(g.t));
+    p.autoUp[g.lane] = g.t + Math.max(g.tail || 0, .07);
+  }
+  p.autoUp.forEach((end, l) => { if (end && t >= end) { lift(p, l, at(end)); p.autoUp[l] = 0; } });
+  if (p.surge >= .5 && !p.surgeOn) activateSurge(p);
+}
 function frame() {
   if (!G || G.paused) return;
   const now = performance.now();
   if (G.nextFrame && now < G.nextFrame - 2) { requestAnimationFrame(frame); return; }
-  G.nextFrame = (G.nextFrame && now - G.nextFrame < 60 ? G.nextFrame : now) + FRAME_MS;
+  G.nextFrame = (G.nextFrame && now - G.nextFrame < 60 ? G.nextFrame : now) + (OPT.low ? 1000 / 60 : FRAME_MS);   // low effects: 60 frames a second is plenty
   if (G.video) pollVideo();
   const t = songTime(now), dt = Math.max(0, Math.min(.1, t - G.lastT));
   G.lastT = t;
-  const noFail = $('d-nofail').checked || !!G.prac;   // can't-lose mode (and practice): the crowd meter never ends the song
+  const noFail = $('d-nofail').checked || !!G.prac || G.auto;   // can't-lose mode (and practice): the crowd meter never ends the song
   for (const p of G.players) {
     if (p.failed) continue;
+    if (G.auto) autoPlay(p, t, now);
+    // whammy (Shift on a held note): the player's own track wobbles in pitch, zero on average so it never drifts
+    const bend = !!p.whammy && p.holding.some(Boolean);
+    if (p.srcs && (bend || p.bent)) { const c = bend ? 55 * Math.sin(now / 24) : 0; for (const x of p.srcs) x.detune.setTargetAtTime(c, ac.currentTime, .008); p.bent = bend; }
     const st = p.stats;
     p.byLane.forEach((L, l) => {                     // notes that slid past the line are misses
       while (p.ptr[l] < L.length && (L[p.ptr[l]].hit || L[p.ptr[l]].t < t - winFor(L[p.ptr[l]]))) {
@@ -1806,6 +1932,7 @@ function draw(t) {
     stage(t, e, G.players.some(p => p.surgeOn));
     G.players.forEach((p, k) => highway(p, t, k * W / n, W / n, e));
     drawGhosts(t, e);
+    introCard(t);
   }
   bloom();
 }
@@ -1821,12 +1948,33 @@ function beat(t, lv) {
   if (lv > G.lvlAvg * 1.25 + .008 && now - (G.lastKick || 0) > 180) { G.kick = 1; G.lastKick = now; }
 }
 
+// As a song starts: its title, band and where the chart comes from, fading out before the first note
+function introCard(t) {
+  if (G.prac) return;
+  const s = LIST[songIdx], now = performance.now();
+  G.introT ??= now; G.introEnd ??= Math.max(1.5, Math.min(Math.min(...G.players.map(p => p.gems[0]?.t ?? 9)) - .6, 5));
+  const a = Math.min(1, (now - G.introT) / 400, (G.introEnd - t) / .6);
+  if (a <= 0) return;
+  const meta = [s.album, s.year || '', s.charter && `chart by ${s.charter}`].filter(Boolean).join(' · ') || (s.ch ? '' : FEELS[s.feel] || '');
+  const y = H * .3, size = Math.round(Math.min(54, W / 16)), w = Math.min(W * .9, 720);
+  g2.save();
+  g2.globalAlpha = a;
+  const band = g2.createLinearGradient(W / 2 - w / 2, 0, W / 2 + w / 2, 0);
+  band.addColorStop(0, 'rgba(8,6,10,0)'); band.addColorStop(.2, 'rgba(8,6,10,.72)'); band.addColorStop(.8, 'rgba(8,6,10,.72)'); band.addColorStop(1, 'rgba(8,6,10,0)');
+  g2.fillStyle = band; g2.fillRect(W / 2 - w / 2, y - size * .95, w, size * 2.5);
+  g2.textAlign = 'center'; g2.textBaseline = 'middle';
+  g2.fillStyle = '#efe9e1'; g2.font = `600 ${size}px "Cormorant Garamond", Georgia, serif`; g2.fillText(s.title, W / 2, y, w * .8);
+  g2.fillStyle = '#d8b46c'; g2.font = `600 ${Math.round(size * .4)}px Figtree, sans-serif`; g2.fillText(s.band, W / 2, y + size * .72, w * .8);
+  if (meta) { g2.fillStyle = '#a89f95'; g2.font = `400 ${Math.max(12, Math.round(size * .28))}px Figtree, sans-serif`; g2.fillText(meta, W / 2, y + size * 1.2, w * .8); }
+  g2.restore();
+}
+
 // Bloom: the frame shrunk by halves (each halving stays smooth), squared so only bright parts glow,
 // then laid back over the frame, stronger on each beat. MIX.bloom 0 turns it off.
 const BLOOM = [document.createElement('canvas'), document.createElement('canvas'), document.createElement('canvas')];
 function bloom() {
   const amt = MIX.bloom / 100;
-  if (!amt) return;
+  if (!amt || OPT.low) return;
   const cv = g2.canvas;
   let src = cv;
   for (const c of BLOOM) {
@@ -1848,6 +1996,19 @@ function bloom() {
 }
 
 // The view from the stage: you look out over the monitors at the crowd while the lights sweep over them
+// A chart's own background picture, fetched when the song is picked (one more download, so Settings can turn it off)
+function backdrop(s) {
+  if (s.bg !== undefined || !s.bgF || !OPT.backdrop) return;
+  s.bg = null;
+  (async () => {
+    try {
+      const img = new Image();
+      img.src = s.bgF.url || URL.createObjectURL(await s.bgF.blob());
+      await img.decode();
+      s.bg = img;
+    } catch {}
+  })();
+}
 const STAGE_IMG = new Image();
 STAGE_IMG.src = 'assets/crowd-night.webp';
 // The stage follows the player: the lights sweep faster and burn brighter as the streak grows, flash on the beat
@@ -1859,14 +2020,15 @@ function stage(t, e, boost) {
   const hype = G.hype = (G.hype || 0) + (target - (G.hype || 0)) * Math.min(1, fd * 3);
   const dim = G.dim = (G.dim || 0) * Math.exp(-fd * 4);
   G.sweep = (G.sweep || 0) + (REDUCED ? .3 : .25 + .75 * hype) * fd;
+  const own = OPT.backdrop && !G.video ? LIST[songIdx].bg : null, img = own || STAGE_IMG;   // the song's own picture, or the crowd
   const bg = g2.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, boost ? '#062421' : '#1b1022'); bg.addColorStop(.6, '#0b080d'); bg.addColorStop(1, '#050405');
   g2.fillStyle = bg; g2.fillRect(0, 0, W, H);
-  if (STAGE_IMG.complete && STAGE_IMG.naturalWidth) {
-    const zoom = 1.04 + (REDUCED ? 0 : e * .025), iw = STAGE_IMG.naturalWidth, ih = STAGE_IMG.naturalHeight;
+  if (img.complete && img.naturalWidth) {
+    const zoom = 1.04 + (REDUCED ? 0 : e * .025), iw = img.naturalWidth, ih = img.naturalHeight;
     const k = Math.max(W / iw, H / ih) * zoom, dw = iw * k, dh = ih * k;
     g2.globalAlpha = Math.min(1, .5 + .3 * e + .15 * hype) * (1 - .3 * dim);
-    g2.drawImage(STAGE_IMG, (W - dw) / 2, (H - dh) * .35, dw, dh);
+    g2.drawImage(img, (W - dw) / 2, (H - dh) * (own ? .5 : .35), dw, dh);
     g2.globalAlpha = 1;
     const shade = g2.createLinearGradient(0, 0, 0, H);
     shade.addColorStop(0, boost ? 'rgba(6,36,33,.35)' : 'rgba(10,6,12,.25)'); shade.addColorStop(1, 'rgba(5,4,5,.7)');
@@ -1874,7 +2036,7 @@ function stage(t, e, boost) {
   }
   const pal = G.pal, hues = boost ? ['#56d6c9', '#8fe8ff', '#56d6c9', '#8fe8ff'] : pal ? [pal[0], pal[1], pal[0], pal[1]] : ['#ffd166', '#ff7a8a', '#56d6c9', '#8fa8ff'];
   g2.globalCompositeOperation = 'lighter';
-  const beams = hype > .6 ? 6 : 4, lit = (.5 + .8 * hype) * (1 - .6 * dim);   // two more lights join on a long streak
+  const beams = OPT.low ? 2 : hype > .6 ? 6 : 4, lit = (.5 + .8 * hype) * (1 - .6 * dim);   // two more lights join on a long streak
   for (let i = 0; i < beams; i++) {
     const x0 = W * (i + .5) / beams, a = Math.sin(G.sweep * 1.6 + i * 1.9) * .5, sp = .12, L = H * 1.2;
     const gr = g2.createLinearGradient(x0, 0, x0 + Math.sin(a) * L, Math.cos(a) * L);
@@ -1892,9 +2054,9 @@ function stage(t, e, boost) {
   if (hype > .9 && !REDUCED) { g2.fillStyle = `rgba(255,255,255,${.05 * (G.kick || 0) * MIX.beat / 100})`; g2.fillRect(0, 0, W, H); }   // a soft flash on each beat
   g2.globalCompositeOperation = 'source-over';
   if (dim > .02) { g2.fillStyle = `rgba(5,4,5,${.35 * dim})`; g2.fillRect(0, 0, W, H); }
-  if (STAGE_IMG.complete && STAGE_IMG.naturalWidth) {        // phone lights twinkle across the crowd, more with your streak
+  if (img.complete && img.naturalWidth) {                    // phone lights twinkle across the crowd, more with your streak
     g2.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < 70; i++) {
+    for (let i = 0; i < (own || OPT.low ? 0 : 70); i++) {
       const x = ((i * 137.5) % 100) / 100 * W, y = H * (.5 + ((i * 61.7) % 18) / 100);
       const a = .15 + .5 * Math.max(0, Math.sin(t * (2 + i % 5) + i)) * (.3 + hype);
       g2.fillStyle = `rgba(255,248,225,${a})`; g2.beginPath(); g2.arc(x, y, 1.6 + (i % 3) * .6, 0, Math.PI * 2); g2.fill();
@@ -1917,7 +2079,17 @@ function stage(t, e, boost) {
 }
 
 function gem(x, y, rx, ry, lane, star, miss, s) {
-  const dep = ry * .55, c = miss ? '#4a4447' : star ? '#f4ecd2' : COLORS[lane], dk = miss ? '#221f21' : star ? '#9a7a35' : DARK[lane];
+  if (OPT.note === 'bar') {                                  // note skin: a rounded bar across the lane
+    const c = miss ? '#4a4447' : star ? '#f4ecd2' : COLORS[lane], w = rx * 2.1, h = ry * 1.3, gr = g2.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+    if (!miss) { g2.fillStyle = hexA(star ? '#ffffff' : c, .22); g2.beginPath(); g2.roundRect(x - w / 2 - 5 * s, y - h / 2 - 5 * s, w + 10 * s, h + 10 * s, h / 2 + 5 * s); g2.fill(); }
+    gr.addColorStop(0, miss ? '#6a6468' : star ? '#ffffff' : LIGHT[lane]); gr.addColorStop(.55, c); gr.addColorStop(1, miss ? '#221f21' : star ? '#9a7a35' : DARK[lane]);
+    g2.fillStyle = gr; g2.beginPath(); g2.roundRect(x - w / 2, y - h / 2, w, h, h / 2); g2.fill();
+    g2.strokeStyle = miss ? '#4a4447' : star ? COLORS[lane] : 'rgba(255,255,255,.85)'; g2.lineWidth = Math.max(1.2, (star ? 3.5 : 2) * s); g2.stroke();
+    if (!miss) cbMark(x, y, ry * .42, lane);
+    return;
+  }
+  const dep = OPT.note === 'disc' ? 0 : ry * .55,           // note skin: a flat disc has no side
+ c = miss ? '#4a4447' : star ? '#f4ecd2' : COLORS[lane], dk = miss ? '#221f21' : star ? '#9a7a35' : DARK[lane];
   if (!miss) {                                             // glow under the note
     g2.globalCompositeOperation = 'lighter';
     const halo = g2.createRadialGradient(x, y + dep * .5, 0, x, y + dep * .5, rx * 1.7);
@@ -1949,6 +2121,7 @@ function gem(x, y, rx, ry, lane, star, miss, s) {
     for (let i = 0; i < 8; i++) { const rr = i % 2 ? r * .18 : r * .6, a = i * Math.PI / 4; g2.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
     g2.closePath(); g2.fill(); g2.restore();
   }
+  if (!miss) cbMark(x, y, ry * .5, lane);
 }
 
 // ---------- Fire ----------
@@ -2116,14 +2289,14 @@ function highway(p, t, vx, vw, e) {
     g2.strokeStyle = 'rgba(255,255,255,.55)'; g2.lineWidth = 1.5;   // chrome highlight on the rail
     g2.beginPath(); g2.moveTo(E(k, z0), Y(z0)); g2.lineTo(E(k, 1), Y(1)); g2.stroke();
   }
-  if (p.surgeOn && !REDUCED) lightning(p, E, Y, Sz, L, now);
+  if (p.surgeOn && !REDUCED && !OPT.low) lightning(p, E, Y, Sz, L, now);
   // streak fire along the whole outer rails, from the bottom edge to the far end: small flames at ×4, a steady
   // burn from a 50-note streak, taller with a few embers and wisps of smoke from 100. A broken streak stops new
   // flames; the ones already lit burn out on their own.
   const combo = p.stats.combo, tier = baseMult < 4 ? 0 : combo >= 100 ? 3 : combo >= 50 ? 2 : 1;
   const fdt = Math.min(.05, (now - (p.fireT || now)) / 1000), u = H / 800;
   p.fireT = now; p.fire ||= [];
-  if (tier && !REDUCED) {
+  if (tier && !REDUCED && !OPT.low) {
     const [rate, size, life] = [null, [30, .6, .4], [100, 1, .5], [150, 1.15, .6]][tier];
     p.fireAcc = (p.fireAcc || 0) + rate * fdt;
     for (; p.fireAcc >= 1; p.fireAcc--) {
@@ -2136,7 +2309,7 @@ function highway(p, t, vx, vw, e) {
       if (tier === 3 && Math.random() < .04) puff(p.fire, x + dir * 8 * s, y - 16 * s, dir * 10 * s, -(26 + Math.random() * 18) * s, 13 * size * s, 1.1, 2, 22 * s, 12 * s);
     }
   }
-  if (tier >= 2) {                                           // a faint heat glow hugging the burning rails
+  if (tier >= 2 && !OPT.low) {                               // a faint heat glow hugging the burning rails
     const fl = REDUCED ? .85 : .75 + .25 * Math.sin(now / 53) * Math.sin(now / 131 + 1);
     const hg = g2.createLinearGradient(0, Y(z0), 0, Y(1));
     hg.addColorStop(0, `rgba(255,140,40,${(tier === 3 ? .16 : .1) * fl})`); hg.addColorStop(1, 'rgba(255,90,20,.02)');
@@ -2201,7 +2374,7 @@ function highway(p, t, vx, vw, e) {
     const dead = g.dropped || g.hit === 'miss', col = dead ? '#5a5458' : COLORS[g.lane];
     for (const [wMul, alpha, c] of [[.3, .35, col], [.12, 1, col], [.05, g.holding ? .9 : 0, '#ffffff']]) {
       if (!alpha) continue;
-      const w0 = wb / L * wMul * Sz(zHead), w1 = wb / L * wMul * Sz(zEnd), wob = g.holding && !REDUCED ? Math.sin(now / 28) * .625 : 0;
+      const w0 = wb / L * wMul * Sz(zHead), w1 = wb / L * wMul * Sz(zEnd), wob = g.holding && !REDUCED ? Math.sin(now / 28) * (p.whammy ? 3 : .625) : 0;
       g2.globalAlpha = dead ? .5 : alpha * (g.holding ? 1 : .85); g2.fillStyle = c;
       g2.beginPath();
       g2.moveTo(X(g.lane, zHead) - w0 + wob, Y(zHead)); g2.lineTo(X(g.lane, zHead) + w0 + wob, Y(zHead));
@@ -2554,6 +2727,17 @@ const pctOf = p => Math.round((p.stats.perfect + p.stats.great + p.stats.good) /
 function topHud(t) {
   const a = G.prac ? G.prac.from : 0, w = Math.max(0, Math.min(100, (t - a) / (G.endT - a) * 100)).toFixed(1) + '%';
   if (w !== G.hudKey) { G.hudKey = w; $('h-prog').style.width = w; }
+  const ly = G.lyrics;
+  if (ly && ly.length && OPT.lyrics) {                       // the line being sung, the part already sung in gold
+    let k = G.lyI || 0;
+    while (k < ly.length - 1 && ly[k].t1 < t) k++;
+    G.lyI = k;
+    const l = ly[k], on = t >= l.t0 - 1.2 && t <= l.t1, n = on ? l.parts.filter(x => x.t <= t).length : -1, key = on ? k * 1000 + n : -1;
+    if (key !== G.lyKey) {
+      G.lyKey = key; $('h-lyr').hidden = !on;
+      if (on) { $('h-lyr-a').textContent = l.parts.slice(0, n).map(x => x.text).join(''); $('h-lyr-b').textContent = l.parts.slice(n).map(x => x.text).join(''); }
+    }
+  }
   const secs = G.sections;
   if (!secs) return;
   let i = G.secI || 0;
@@ -2562,7 +2746,8 @@ function topHud(t) {
 }
 // A song's named sections: a tick on the progress bar where each one starts (the whole song only)
 function hudSections() {
-  $('h-sec').textContent = '';
+  $('h-sec').textContent = ''; $('h-lyr').hidden = true;
+  if (G) { G.auto = autoNext; autoNext = false; }
   if (G) G.pal = G.video ? null : LIST[songIdx].pal;         // the stage lights take the cover's colours
   $('h-marks').innerHTML = G?.sections && !G.prac ? G.sections.slice(1).map(s => `<i style="left:${(s.t / G.endT * 100).toFixed(2)}%"></i>`).join('') : '';
 }
@@ -2601,6 +2786,14 @@ function sectionRows(p) {
 // ---------- Career: totals and achievements, kept in this browser ----------
 const career = {songs: 0, notes: 0, perfect: 0, time: 0, fc: 0, streak: 0, solos: 0, boosts: 0, online: 0, meme: 0, anime: 0, ...load('rock-career', {})};
 const ach = load('rock-ach', {});
+// Player level: every song earns experience (notes hit, stars, a full combo); the total sets the rank
+const RANKS = [[0, 'Garage band'], [2000, 'Bar band'], [6000, 'Club act'], [15000, 'Support act'], [35000, 'Headliner'], [70000, 'Arena act'], [150000, 'Stadium legend']];
+const rankOf = xp => { let i = 0; while (i + 1 < RANKS.length && xp >= RANKS[i + 1][0]) i++; return i; };
+career.xp ??= career.notes + career.songs * 100;             // careers from before levels start with what they already played
+const rankName = () => RANKS[rankOf(career.xp)][1];
+const renderRank = () => { $('g-rank').textContent = `${rankName()} · ${Math.floor(career.xp).toLocaleString()} XP`; };
+renderRank();
+$('g-rank').addEventListener('click', () => $('d-career').click());
 const unlock = id => { if (!ach[id]) { ach[id] = Date.now(); save('rock-ach', ach); } };   // for achievements earned outside a song's results
 // The last 10 runs of each song, part and level: [when, score, % hit, stars]
 const hist = load('rock-hist', {});
@@ -2728,7 +2921,12 @@ function careerUpdate(r, extra = {}) {
     if (cat === 'anime') career.anime++;
     if (mode === 'online' && room && roomPeers.length > 1) career.online++;
   }
+  const was = rankOf(career.xp);
+  extra.xp = done ? hits + 60 * r.stars + (fc ? 200 : 0) : Math.round(hits / 2);
+  career.xp += extra.xp;
+  extra.rankUp = rankOf(career.xp) > was;
   save('rock-career', career);
+  renderRank();
   const run = {mods: G.mods || {}, low: !!r.p.low, set: extra.set || 0, daily: extra.daily || 0, plays: extra.plays || 0, done, fc, stars: r.stars, max: st.max, diff: DIFFS.indexOf(r.p.D), len: G.video ? 0 : G.endT, boosts: st.surges, solo: solos > 0,
                sharp: hits >= 100 && st.perfect / hits >= .9, coop: !!G.coop && (G.players.length > 1 || (mode === 'online' && room && roomPeers.length > 1))};
   const fresh = ACH.filter(([id, , , test]) => !ach[id] && test(career, run));
@@ -2739,7 +2937,8 @@ function careerUpdate(r, extra = {}) {
 function renderCareer() {
   const h = Math.floor(career.time / 3600), m = Math.floor(career.time % 3600 / 60), got = ACH.filter(([id]) => ach[id]).length;
   $('ca-stats').innerHTML = [['Songs finished', career.songs], ['Notes hit', career.notes.toLocaleString()], ['Time on stage', `${h} h ${m} min`], ['Full combos', career.fc],
-    ['Best streak', career.streak], ['5-star songs', fiveCount()], ['Perfect solos', career.solos], ['Achievements', `${got} of ${ACH.length}`]]
+    ['Best streak', career.streak], ['5-star songs', fiveCount()], ['Perfect solos', career.solos], ['Achievements', `${got} of ${ACH.length}`],
+    [rankOf(career.xp) + 1 < RANKS.length ? `${(RANKS[rankOf(career.xp) + 1][0] - Math.floor(career.xp)).toLocaleString()} XP to ${RANKS[rankOf(career.xp) + 1][1]}` : 'Top rank', rankName()]]
     .map(([k, v]) => `<li><b>${v}</b>${k}</li>`).join('');
   $('ca-ach').innerHTML = ACH.map(([id, name, how, , prog]) => {
     const [now, goal] = prog ? prog(career) : [0, 0];
@@ -2753,7 +2952,7 @@ $('ca-close').addEventListener('click', () => { $('career').hidden = true; });
 // ---------- Endings ----------
 const grade = r => (r.p.failed ? 'F' : r.pct === 100 && r.st.over === 0 ? 'S' : r.pct >= 95 ? 'A' : r.pct >= 85 ? 'B' : r.pct >= 70 ? 'C' : 'D');
 function finish() {
-  if (G.record) { stopRun(); menu(); return; }
+  if (G.record || G.auto) { stopRun(); menu(); return; }
   const s = G.video ? {title: G.v.title} : LIST[songIdx], ps = G.players;
   const rows = ps.map(p => {
     const st = p.stats, pct = pctOf(p), stars = p.failed ? 0 : starCount(p), score = Math.floor(st.score);
@@ -2785,7 +2984,9 @@ function finish() {
     $('r-retry').textContent = mode === 'online' && room ? 'Rematch for the room' : 'Play again';
   }
   $('r-ach').innerHTML = (extra.daily ? `<p><b>Daily song done!</b><span>Streak: ${extra.daily} day${extra.daily > 1 ? 's' : ''}</span></p>` : '')
-    + careerUpdate(r0, extra).map(([, name, how]) => `<p><b>Achievement unlocked: ${name}</b><span>${how}</span></p>`).join('');
+    + careerUpdate(r0, extra).map(([, name, how]) => `<p><b>Achievement unlocked: ${name}</b><span>${how}</span></p>`).join('')
+    + `<p><b>+${extra.xp.toLocaleString()} XP</b><span>${extra.rankUp ? 'New rank: ' : ''}${rankName()}</span></p>`;
+  lastCard = {title: s.title, band: s.band || '', sub: `${r0.p.D.label}${modText(G.mods)}`, grade: grade(r0), stars: r0.p.failed ? 0 : r0.stars, score: r0.score, pct: r0.pct, max: r0.st.max, art: !G.video && LIST[songIdx].art};
   if (G.coop) {
     $('r-head').textContent = r0.p.failed ? `The band failed at ${Math.round(r0.p.failedAt / G.endT * 100)}%` : 'Band complete!';
   } else if (solo) {
@@ -2813,6 +3014,47 @@ function finish() {
   view('g-result');
   if (rows.some(r => r.stars >= 4 || (r.pct === 100 && r.st.over === 0 && !r.p.failed))) confetti();
 }
+
+// Share card: the last result as a 1200 x 630 picture, saved to the downloads folder
+let lastCard = null;
+async function shareCard() {
+  const d = lastCard;
+  if (!d) return;
+  const paint = async art => {
+    const c = document.createElement('canvas'), x = c.getContext('2d'), w = c.width = 1200, h = c.height = 630;
+    const bg = x.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, '#241a20'); bg.addColorStop(1, '#0b080b');
+    x.fillStyle = bg; x.fillRect(0, 0, w, h);
+    x.strokeStyle = '#d8b46c66'; x.lineWidth = 3; x.strokeRect(22, 22, w - 44, h - 44);
+    let left = 80;
+    if (art) {
+      const img = new Image();
+      img.src = art; await img.decode();
+      x.save(); x.beginPath(); x.roundRect(80, 115, 400, 400, 24); x.clip(); x.drawImage(img, 80, 115, 400, 400); x.restore();
+      left = 540;
+    }
+    const wide = w - left - 80;
+    x.textBaseline = 'alphabetic'; x.textAlign = 'left';
+    x.fillStyle = '#d8b46c'; x.font = '800 22px Figtree, sans-serif'; x.fillText('ROCK STAGE', left, 120);
+    x.fillStyle = '#efe9e1'; x.font = '600 64px "Cormorant Garamond", Georgia, serif'; x.fillText(d.title, left, 200, wide);
+    x.fillStyle = '#a89f95'; x.font = '400 28px Figtree, sans-serif'; x.fillText(d.band, left, 244, wide);
+    x.font = '400 22px Figtree, sans-serif'; x.fillText(d.sub, left, 282, wide);
+    x.fillStyle = '#ffd166'; x.font = '48px Figtree, sans-serif'; x.fillText(starText(d.stars), left, 360);
+    x.fillStyle = '#efe9e1'; x.font = '800 72px Figtree, sans-serif'; x.fillText(d.score.toLocaleString(), left, 450, wide - 170);
+    x.fillStyle = '#a89f95'; x.font = '400 26px Figtree, sans-serif'; x.fillText(tx(`${d.pct}% of the notes · best streak ${d.max}`), left, 500, wide);
+    x.textAlign = 'right'; x.fillStyle = d.grade === 'F' ? '#e5484d' : '#ffd166'; x.font = '800 170px Figtree, sans-serif'; x.fillText(d.grade, w - 80, 470);
+    return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('no picture'))), 'image/png'));
+  };
+  let blob;
+  try { blob = await paint(d.art); } catch { blob = await paint(null); }   // a cover this page may not read is left out
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `rock-stage-${d.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'score'}.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+$('r-share').addEventListener('click', shareCard);
+const tx = s => (window.RockLang ? window.RockLang.tx(s) : s);   // the Portuguese option's translator, when it is on
 
 // A short burst of confetti over the results
 function confetti() {
@@ -3207,7 +3449,7 @@ const showReady = () => { $('o-ready').textContent = ready ? '✓ Ready (click t
 function presence(patch) {
   if (!room) return;
   if (patch.st === 'play' && ready) { ready = false; showReady(); }
-  room.presence({nick: nick.slice(0, 24), rdy: ready, ...patch}).catch(() => {});
+  room.presence({nick: nick.slice(0, 24), rdy: ready, rank: rankName(), ...patch}).catch(() => {});
 }
 $('o-ready').addEventListener('click', () => { ready = !ready; showReady(); presence({}); });
 $('o-invite').addEventListener('click', async () => {
@@ -3239,7 +3481,7 @@ function renderPeers() {
   ul.innerHTML = '';
   for (const p of roomPeers) {
     const li = document.createElement('li'), pr = p.presence;
-    li.textContent = `${peerName(p)}${p.isMe ? ' (you)' : ''} · ${pr.st === 'play' ? 'playing' : pr.st === 'done' ? 'finished' : 'in the lobby'}${pr.rdy === true && pr.st !== 'play' ? ' · ready ✓' : ''}${typeof pr.inst === 'string' ? ' · ' + pr.inst.slice(0, 24) : ''}`;
+    li.textContent = `${peerName(p)}${p.isMe ? ' (you)' : ''} · ${pr.st === 'play' ? 'playing' : pr.st === 'done' ? 'finished' : 'in the lobby'}${pr.rdy === true && pr.st !== 'play' ? ' · ready ✓' : ''}${typeof pr.inst === 'string' ? ' · ' + pr.inst.slice(0, 24) : ''}${RANKS.some(r => r[1] === pr.rank) ? ' · ' + pr.rank : ''}`;
     ul.append(li);
   }
 }
@@ -3320,4 +3562,6 @@ function checkStart() {
     return;
   }
 }
+// Portuguese, when chosen: translate what is on the page now and whatever is written later (i18n.js)
+window.RockLang?.start($('game'));
 }

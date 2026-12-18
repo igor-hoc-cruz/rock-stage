@@ -152,6 +152,11 @@ input[type=checkbox]{accent-color:var(--gold);width:18px;height:18px}
 .h-prog{position:relative;height:4px;background:#2a2427;border-radius:2px;margin-top:6px;overflow:hidden}
 #h-marks i{position:absolute;top:0;width:2px;height:100%;background:#141113}
 #h-sec{float:right;color:var(--gold);font-weight:600}
+#g-rank{min-height:32px;padding:0 12px;border-radius:999px;font-size:13px;color:var(--gold);border-color:#d8b46c55}
+@media (max-width:900px){#g-rank{display:none}}
+#h-lyr{position:absolute;left:50%;top:38px;transform:translateX(-50%);margin:0;max-width:60%;text-align:center;font:600 20px/1.25 Figtree,sans-serif;color:#efe9e1cc;text-shadow:0 2px 8px #000,0 0 2px #000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#h-lyr b{color:var(--gold)}
+#g-count{position:absolute;inset:0;display:grid;place-items:center;font:800 min(30vh,180px) Figtree,sans-serif;color:var(--gold);text-shadow:0 8px 40px #000;pointer-events:none}
 #h-sec.in{animation:secin .5s cubic-bezier(.23,1,.32,1)}
 @keyframes secin{from{opacity:0;transform:translateY(6px)}}
 @media (prefers-reduced-motion:reduce){#h-sec.in{animation:none}}
@@ -193,6 +198,9 @@ input[type=checkbox]{accent-color:var(--gold);width:18px;height:18px}
 .r-card ul{list-style:none;padding:0;margin:12px 0 0;display:flex;flex-wrap:wrap;justify-content:center;gap:6px 20px;color:var(--muted)}
 .r-card b{color:var(--ink)}
 .seg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.tabp{display:grid;gap:12px}
+.tabs button{min-height:36px;font-size:14px}
+.tabp>label{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px}
 .seg button{padding:0 6px}
 #g-video{display:none}
 #g-play.with-video #g-video{display:block;position:absolute;left:16px;top:44px;width:min(44%,760px);aspect-ratio:16/9;background:#000;border-radius:10px;overflow:hidden}
@@ -422,6 +430,22 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
 #g-songs .song.in-band[aria-current=true]{background:linear-gradient(90deg,#4a3820cc,#2a201899)!important;border-color:transparent!important}
 @media (hover:hover) and (pointer:fine){#g-songs .song.in-band:hover{background:#ffffff0a!important}}
 @media (max-height:540px) and (orientation:landscape){#g-songs li.band{grid-template-columns:36px minmax(0,1fr) auto;padding:6px 8px}#g-songs li.band .cover{width:36px;height:36px}#g-songs .song.in-band{min-height:40px;padding-left:54px!important}}
+/* short landscape screens (phones): the search and filter bar stays within two rows, the new panels tighten up */
+@media (max-height:540px) and (orientation:landscape){
+  #s-bar{gap:6px;padding:6px 0 8px}
+  #s-q{flex:1 1 130px;min-height:36px;font-size:14px;padding:0 12px}
+  #s-bar select,#s-rand{min-height:36px;font-size:13px;max-width:124px;padding:0 6px}
+  #s-count{display:none}
+  #daily{font-size:12px;padding:8px 10px;margin-top:4px}
+  #daily button{min-height:32px}
+  .tabs button{min-height:32px;font-size:13px;padding:0 4px}
+  .seg button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #h-lyr{font-size:15px;top:30px}
+  #g-rank{display:none}
+  #r-ach p{padding:6px 10px;font-size:12px}
+  #ca-ach{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
+  .ctl-card{padding:12px 14px}
+}
 </style>
 </head>
 <body>
@@ -475,7 +499,7 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
   <div id="rotate"><b>Turn your phone sideways</b><span>Rock stage plays in landscape.</span></div>
   <div class="g-head">
     <h2 id="g-title">Rock stage</h2>
-    <div class="g-right"><span id="g-inst"></span><button id="t-full" class="touch-only" aria-label="Full screen">Full screen</button><button id="g-close">Close</button></div>
+    <div class="g-right"><button id="g-rank" title="Career and achievements"></button><span id="g-inst"></span><button id="t-full" class="touch-only" aria-label="Full screen">Full screen</button><button id="g-close">Close</button></div>
   </div>
 
   <div id="g-menu">
@@ -535,83 +559,111 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
           <button id="m-video" aria-pressed="false">Video</button>
         </div>
         <div id="d-cover"></div>
-        <h3 id="d-title"></h3>
-        <p id="d-band"></p>
+        <h3 id="d-title" data-raw></h3>
+        <p id="d-band" data-raw></p>
+        <p id="d-info" class="g-help"></p>
         <div class="row chips"><button id="d-fav" aria-pressed="false">♡ Add to favorites</button><button id="d-set-add">＋ Add to the setlist</button></div>
         <p id="d-meta"></p>
-        <div id="v-panel" class="panel" hidden>
-          <label>YouTube video or playlist link <input id="v-url" type="text" placeholder="https://www.youtube.com/watch?v=…&amp;list=…"></label>
-          <button id="v-add">Add videos</button>
-          <p id="v-msg" class="g-help" role="status"></p>
-          <button id="v-record">Record the notes</button>
-          <label>Sync offset <input id="v-offset" type="range" min="-0.3" max="0.3" step="0.01" value="0"> <output id="v-off">0 ms</output></label>
-          <p class="g-help">If notes feel early or late against the clip, slide the offset. Move it right if notes reach the line too early.</p>
-          <button id="v-remove" hidden>Remove this video</button>
+        <div class="seg tabs" id="d-tabs" role="group" aria-label="Song options">
+          <button data-tab="play" aria-pressed="true">Play</button>
+          <button data-tab="practice" aria-pressed="false">Practice</button>
+          <button data-tab="challenges" aria-pressed="false">Challenges</button>
+          <button data-tab="settings" aria-pressed="false">Settings</button>
         </div>
-        <p class="who" id="p1-who">Player 1</p>
-        <div id="d-diffs" role="radiogroup" aria-label="Difficulty"></div>
-        <div id="d-hist"></div>
-        <label id="d-skin-label">Highway <select id="d-skin" aria-label="Highway look"></select></label> <label id="d-speed-label">Note speed <select id="d-speed" aria-label="Note speed"><option value="-0.25">25% faster</option><option value="-0.2">20% faster</option><option value="-0.15">15% faster</option><option value="-0.1">10% faster</option><option value="-0.05">5% faster</option><option value="0" selected>Normal</option><option value="0.05">5% slower</option><option value="0.1">10% slower</option><option value="0.15">15% slower</option><option value="0.2">20% slower</option><option value="0.25">25% slower</option></select></label>
-        <div class="pair" id="p1-pair">
-          <label>Instrument <select id="d-inst"></select></label>
-          <label>Part <select id="d-part"></select></label>
-        </div>
-        <div id="p2" hidden>
-          <p class="who">Player 2</p>
-          <div class="pair">
-            <label>Instrument <select id="p2-inst"></select></label>
-            <label>Part <select id="p2-part"></select></label>
+        <div class="tabp" data-tab="play">
+          <div id="v-panel" class="panel" hidden>
+            <label>YouTube video or playlist link <input id="v-url" type="text" placeholder="https://www.youtube.com/watch?v=…&amp;list=…"></label>
+            <button id="v-add">Add videos</button>
+            <p id="v-msg" class="g-help" role="status"></p>
+            <button id="v-record">Record the notes</button>
+            <label>Sync offset <input id="v-offset" type="range" min="-0.3" max="0.3" step="0.01" value="0"> <output id="v-off">0 ms</output></label>
+            <p class="g-help">If notes feel early or late against the clip, slide the offset. Move it right if notes reach the line too early.</p>
+            <button id="v-remove" hidden>Remove this video</button>
           </div>
-          <label>Difficulty <select id="p2-diff"><option value="0">Easy</option><option value="1">Medium</option><option value="2">Hard</option><option value="3">Extreme</option></select></label>
-        </div>
-        <div id="g-online" class="panel" hidden>
-          <div class="pair">
-            <label>Nickname <input id="o-nick" type="text" maxlength="24"></label>
-            <label>Room code <input id="o-code" type="text" maxlength="12" placeholder="e.g. band42"></label>
+          <p class="who" id="p1-who">Player 1</p>
+          <div id="d-diffs" role="radiogroup" aria-label="Difficulty"></div>
+          <div id="d-hist"></div>
+          <div class="pair" id="p1-pair">
+            <label>Instrument <select id="d-inst"></select></label>
+            <label>Part <select id="d-part"></select></label>
           </div>
-          <button id="o-join">Join room</button>
-          <div class="row chips" id="o-tools" hidden><button id="o-ready" aria-pressed="false">I’m ready</button><button id="o-invite">Copy invite link</button></div>
-          <p id="o-status" class="g-help" role="status"></p>
-          <ul id="o-peers"></ul>
+          <div id="p2" hidden>
+            <p class="who">Player 2</p>
+            <div class="pair">
+              <label>Instrument <select id="p2-inst"></select></label>
+              <label>Part <select id="p2-part"></select></label>
+            </div>
+            <label>Difficulty <select id="p2-diff"><option value="0">Easy</option><option value="1">Medium</option><option value="2">Hard</option><option value="3">Extreme</option></select></label>
+          </div>
+          <div id="g-online" class="panel" hidden>
+            <div class="pair">
+              <label>Nickname <input id="o-nick" type="text" maxlength="24"></label>
+              <label>Room code <input id="o-code" type="text" maxlength="12" placeholder="e.g. band42"></label>
+            </div>
+            <button id="o-join">Join room</button>
+            <div class="row chips" id="o-tools" hidden><button id="o-ready" aria-pressed="false">I’m ready</button><button id="o-invite">Copy invite link</button></div>
+            <p id="o-status" class="g-help" role="status"></p>
+            <ul id="o-peers"></ul>
+          </div>
+          <label id="d-team-label" hidden>Play as <select id="d-team"><option value="vs">Versus: highest score wins</option><option value="coop">Co-op band: one score, one crowd meter</option></select></label>
+          <div id="d-set" class="panel" hidden>
+            <b id="set-head">Setlist</b>
+            <ol id="set-list" data-raw></ol>
+            <div class="row"><button id="set-play" class="games">Play the setlist</button><button id="set-clear">Clear</button></div>
+            <p class="g-help">The songs play one after another with your current level, and the results add up. A failed song ends the show.</p>
+          </div>
+          <p class="g-help" id="d-keys"></p>
+          <p class="g-help" id="pad-status"></p>
+          <p class="g-help">Press two or three keys at once for chords and keep holding long notes. Hit every white note in a phrase to fill Boost, then press <kbd>Space</kbd> for double points. <kbd>P</kbd> pauses; arrows and <kbd>Enter</kbd> work in this list.</p>
+          <p class="g-help">Hold <kbd>Shift</kbd> on a long note to bend its pitch, like a whammy bar.</p>
         </div>
-        <label id="d-team-label" hidden>Play as <select id="d-team"><option value="vs">Versus: highest score wins</option><option value="coop">Co-op band: one score, one crowd meter</option></select></label>
-        <label id="ch-sync" hidden>Sync offset <input id="ch-offset" type="range" min="-0.3" max="0.3" step="0.01" value="0"> <output id="ch-off">0 ms</output></label>
-        <div class="mix" aria-label="Sound and light"></div>
-        <label class="nofail"><input id="d-nofail" type="checkbox"> Can’t-lose mode: keep playing however many notes you miss</label>
-        <label class="nofail"><input id="d-preview" type="checkbox"> Play a short preview when I pick a song</label>
+        <div class="tabp" data-tab="practice" hidden>
+          <div id="d-prac" class="panel" hidden>
+            <b>Practice a part</b>
+            <div class="pair">
+              <label>From <select id="pr-from"></select></label>
+              <label>To the end of <select id="pr-to"></select></label>
+            </div>
+            <label>Speed <select id="pr-rate"><option value="1">100%</option><option value="0.9">90%</option><option value="0.8">80%</option><option value="0.7">70%</option><option value="0.6">60%</option><option value="0.5">50%</option></select></label>
+            <button id="pr-start">Practise this part</button>
+            <p class="g-help">The part loops until you leave: <kbd>P</kbd> pauses. Slower speeds also lower the pitch. Practice never counts for scores.</p>
+          </div>
+          <p class="g-help" id="pr-none">Practising one part works on recorded songs, in Solo.</p>
+          <div class="panel">
+            <b>Watch it played</b>
+            <p class="g-help">The game plays this song by itself at your level, so you can watch and learn it. Nothing is saved.</p>
+            <button id="d-watch">Watch it played</button>
+          </div>
+        </div>
+        <div class="tabp" data-tab="challenges" hidden>
+          <div id="d-mods" class="panel">
+            <b>Challenges</b>
+            <label><input type="checkbox" data-mod="mirror"> Mirror lanes (left and right swapped)</label>
+            <label><input type="checkbox" data-mod="sudden"> Sudden death: the first missed note ends the song</label>
+            <label><input type="checkbox" data-mod="hidden"> Hidden notes: they fade out before the line</label>
+            <label>Song speed <select data-mod="speed"><option value="1">Normal</option><option value="1.1">110%</option><option value="1.25">125% (higher pitch too)</option></select></label>
+            <p class="g-help" id="d-mods-note"></p>
+          </div>
+          <label class="nofail"><input id="d-nofail" type="checkbox"> Can’t-lose mode: keep playing however many notes you miss</label>
+        </div>
+        <div class="tabp" data-tab="settings" hidden>
+          <label id="d-skin-label">Highway <select id="d-skin" aria-label="Highway look"></select></label> <label id="d-speed-label">Note speed <select id="d-speed" aria-label="Note speed"><option value="-0.25">25% faster</option><option value="-0.2">20% faster</option><option value="-0.15">15% faster</option><option value="-0.1">10% faster</option><option value="-0.05">5% faster</option><option value="0" selected>Normal</option><option value="0.05">5% slower</option><option value="0.1">10% slower</option><option value="0.15">15% slower</option><option value="0.2">20% slower</option><option value="0.25">25% slower</option></select></label>
+          <label id="d-note-label">Notes <select data-opt="note" aria-label="Note look"><option value="puck">Pucks</option><option value="disc">Flat discs</option><option value="bar">Bars</option></select></label>
+          <label id="ch-sync" hidden>Sync offset <input id="ch-offset" type="range" min="-0.3" max="0.3" step="0.01" value="0"> <output id="ch-off">0 ms</output></label>
+          <div class="mix" aria-label="Sound and light"></div>
+          <label class="nofail"><input id="d-preview" type="checkbox"> Play a short preview when I pick a song</label>
+          <label class="nofail"><input type="checkbox" data-opt="lyrics"> Show lyrics while playing</label>
+          <label class="nofail"><input type="checkbox" data-opt="backdrop"> Use the song’s own background picture</label>
+          <label class="nofail"><input type="checkbox" data-opt="low"> Low effects, for slower computers</label>
+          <label class="nofail"><input type="checkbox" data-opt="cb"> Colour-blind mode: new colours and a shape on each note</label>
+          <label id="d-lang-label">Language <select id="d-lang" aria-label="Language"><option value="en">English</option><option value="pt">Português</option></select></label>
+          <button id="d-controls">Controls: keys and controller</button>
+          <button id="d-cal">Timing calibration: <span id="d-cal-now">0 ms</span></button>
+          <button id="d-career">Career and achievements</button>
+          <button id="d-remove" hidden>Remove this imported song</button>
+        </div>
         <button id="d-play" class="games">Play</button>
         <p id="d-load"></p>
-        <div id="d-set" class="panel" hidden>
-          <b id="set-head">Setlist</b>
-          <ol id="set-list"></ol>
-          <div class="row"><button id="set-play" class="games">Play the setlist</button><button id="set-clear">Clear</button></div>
-          <p class="g-help">The songs play one after another with your current level, and the results add up. A failed song ends the show.</p>
-        </div>
-        <div id="d-mods" class="panel">
-          <b>Challenges</b>
-          <label><input type="checkbox" data-mod="mirror"> Mirror lanes (left and right swapped)</label>
-          <label><input type="checkbox" data-mod="sudden"> Sudden death: the first missed note ends the song</label>
-          <label><input type="checkbox" data-mod="hidden"> Hidden notes: they fade out before the line</label>
-          <label>Song speed <select data-mod="speed"><option value="1">Normal</option><option value="1.1">110%</option><option value="1.25">125% (higher pitch too)</option></select></label>
-          <p class="g-help" id="d-mods-note"></p>
-        </div>
-        <div id="d-prac" class="panel" hidden>
-          <b>Practice a part</b>
-          <div class="pair">
-            <label>From <select id="pr-from"></select></label>
-            <label>To the end of <select id="pr-to"></select></label>
-          </div>
-          <label>Speed <select id="pr-rate"><option value="1">100%</option><option value="0.9">90%</option><option value="0.8">80%</option><option value="0.7">70%</option><option value="0.6">60%</option><option value="0.5">50%</option></select></label>
-          <button id="pr-start">Practise this part</button>
-          <p class="g-help">The part loops until you leave: <kbd>P</kbd> pauses. Slower speeds also lower the pitch. Practice never counts for scores.</p>
-        </div>
-        <p class="g-help" id="d-keys"></p>
-        <p class="g-help" id="pad-status"></p>
-        <button id="d-controls">Controls: keys and controller</button>
-        <button id="d-career">Career and achievements</button>
-        <button id="d-cal">Timing calibration: <span id="d-cal-now">0 ms</span></button>
-        <p class="g-help">Press two or three keys at once for chords and keep holding long notes. Hit every white note in a phrase to fill Boost, then press <kbd>Space</kbd> for double points. <kbd>P</kbd> pauses; arrows and <kbd>Enter</kbd> work in this list.</p>
-        <button id="d-remove" hidden>Remove this imported song</button>
       </aside>
     </div>
   </div>
@@ -653,10 +705,11 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
   <div id="g-play" hidden>
     <div id="g-video"></div>
     <canvas id="g-canvas"></canvas>
-    <div class="hud"><div class="h-top"><span id="h-song"></span><b id="h-sec"></b><div class="h-prog"><div id="h-prog"></div><div id="h-marks"></div></div></div></div>
+    <div class="hud"><div class="h-top"><span id="h-song" data-raw></span><b id="h-sec"></b><p id="h-lyr" data-raw hidden><b id="h-lyr-a"></b><span id="h-lyr-b"></span></p><div class="h-prog"><div id="h-prog"></div><div id="h-marks"></div></div></div></div>
     <div id="g-board" hidden></div>
     <button id="t-pause" class="touch-only" aria-label="Pause">II</button>
     <button id="t-boost" class="touch-only" aria-label="Boost">BOOST</button>
+    <div id="g-count" hidden aria-live="assertive"></div>
     <div id="g-pause" hidden>
       <div><h3>Paused</h3><button id="p-resume">Resume</button><button id="p-restart">Restart</button><button id="p-quit">Song list</button><div class="mix" aria-label="Sound and light"></div></div>
     </div>
@@ -670,13 +723,14 @@ input[type=text]{font:16px Figtree,sans-serif;color:var(--ink);background:#1d181
     <div id="r-players"></div>
     <div id="r-set"></div>
     <div id="r-board" hidden></div>
-    <div class="row"><button id="r-retry" class="games">Play again</button><button id="r-songs">Song list</button></div>
+    <div class="row"><button id="r-retry" class="games">Play again</button><button id="r-songs">Song list</button><button id="r-share">Save a picture</button></div>
   </div>
 </section>
 
-<script src="songs.js?v=20261218j"></script>
-<script src="views.js?v=20261218j"></script>
-<script src="app.js?v=20261218j"></script>
-<script src="game.js?v=20261218j"></script>
+<script src="songs.js?v=20261218r"></script>
+<script src="views.js?v=20261218r"></script>
+<script src="app.js?v=20261218r"></script>
+<script src="i18n.js?v=20261218r"></script>
+<script src="game.js?v=20261218r"></script>
 </body>
 </html>
